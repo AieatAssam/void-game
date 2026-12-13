@@ -106,8 +106,12 @@ export function lensNodes(uv0, asp, U, tm, low = false) {
         };
         // only the half that is wanted is evaluated (the near half below the line, the far half above it; both in the thin band and under the shadow)
         const near = vec4(0).toVar(), far = vec4(0).toVar();
-        If(q.y.lessThan(0.25), () => { near.assign(em(q.x, q.y.div(sE))); });
-        If(bv.y.greaterThan(-0.25).and(rh.greaterThan(0.99)), () => { far.assign(em(bv.x, bv.y.div(sE))); });
+        // The disk is a narrow projected ellipse. Outside its outer radius
+        // coverage is exactly zero, so skip both turbulence reads and emission.
+        const onDisk = (x, z) => x.mul(x).add(z.mul(z)).lessThan(C.y.mul(C.y));
+        const nz = q.y.div(sE), fz = bv.y.div(sE);
+        If(q.y.lessThan(0.25).and(onDisk(q.x, nz)), () => { near.assign(em(q.x, nz)); });
+        If(bv.y.greaterThan(-0.25).and(rh.greaterThan(0.99)).and(onDisk(bv.x, fz)), () => { far.assign(em(bv.x, fz)); });
         // (P1-1: the two images of the disk cross-fade over a wide band: they sit at different disk radii on the line, so a thin join showed as a straight cut)
         const farK = smoothstep(-0.22, 0.05, bv.y).mul(far.w).mul(smoothstep(0.99, 1.04, rh)), nearK = float(1).sub(smoothstep(-0.05, 0.22, q.y)).mul(near.w).mul(float(1).sub(farK.mul(0.6)));
         hdr.assign(near.xyz.mul(nearK).add(far.xyz.mul(farK)).mul(B.w));

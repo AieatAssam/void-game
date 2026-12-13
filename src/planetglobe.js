@@ -7,7 +7,7 @@
 import * as THREE from 'three/webgpu';
 import { waterDetail } from './pbr.js';
 import {
-  Fn, vec2, vec3, vec4, float, int, uniform, texture, attribute, positionGeometry, positionLocal, normalize, dot, cross, length, sqrt, exp,
+  Fn, vec2, vec3, vec4, float, int, uniform, texture, texture3D, attribute, positionGeometry, positionLocal, normalize, dot, cross, length, sqrt, exp,
   pow, max, min, abs, atan, acos, cos, mix, smoothstep, clamp, select, step, sin, mx_noise_float, mx_noise_vec3,
   mx_fractal_noise_float, mx_worley_noise_float, mx_cell_noise_vec3, instancedBufferAttribute, uv, cameraPosition,
   floor, fract, If, Loop, Discard, positionWorld, dFdx, dFdy, fwidth, sign, log2, uniformArray,
@@ -223,6 +223,24 @@ function planetUniforms() {
 // ---------------------------------------------------------------- the ground (patch): baked patterns, scanned layers, relief
 const rot2 = (p, a) => vec2(p.x.mul(Math.cos(a)).sub(p.y.mul(Math.sin(a))), p.x.mul(Math.sin(a)).add(p.y.mul(Math.cos(a))));
 const fadeTo = (lam, px) => float(1).sub(smoothstep(lam * 0.1, lam * 0.42, px)); // a feature of period lam (m) goes when the pixel (m) outgrows it
+// A small repeating volume for decorative detail only. One hardware-filtered
+// read replaces eight hashes and interpolations per octave. Climate, coastlines,
+// bite contours and displacement still use the original continuous fields.
+function detailVolume() {
+  const data = new Uint8Array(32 ** 3);
+  let seed = 421;
+  for (let i = 0; i < data.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    data[i] = seed >>> 24;
+  }
+  const tex = new THREE.Data3DTexture(data, 32, 32, 32);
+  tex.format = THREE.RedFormat;
+  tex.wrapS = tex.wrapT = tex.wrapR = THREE.RepeatWrapping;
+  tex.minFilter = tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 const MID_HI = [60e3, 22e3, 8e3, 2.8e3], MID_LO = [22e3, 8e3]; // wavelengths (m) of the mid-scale terrain octaves (high / low tier: the low tier keeps the two that read)
 const luma = (c) => dot(c, vec3(0.3, 0.55, 0.15));
 
@@ -251,6 +269,9 @@ export const shardXform = (p, SU, idx) => xformWith(p, SU.A.element(idx), SU.Q.e
 export { qRot, qInv };
 
 export function planetMaterial({ surf, night, bite, trail = null, gt = null, N = 512, B = 1024, quality = 'high', patch = false, u = planetUniforms(), shard = null }) {
+  const volume = u.detailVolume ??= detailVolume();
+  const detail = (p) => texture3D(volume, p.mul(1 / 32)).level(0).r.sub(0.5).mul(1.65);
+  const grain = (p) => detail(p).add(detail(p.yzx.mul(2.13).add(7.7)).mul(0.5)).add(detail(p.zxy.mul(4.43).add(13.2)).mul(0.25));
   const low = quality === 'low', cheap = quality !== 'high'; // (medium and low: fewer taps. The high tier is the discrete-GPU look)
   const aSh = shard ? attribute('aSh', 'float') : null, shIdx = shard ? int(aSh.add(0.5)) : null; // (the finale's shards: one id per triangle)
   const shQ = shard ? shard.Q.element(shIdx) : null;
@@ -337,7 +358,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
       });
     }
     let e, nrm, slope;
-    const dn = mx_fractal_noise_float(dir.mul(80), 2, 2.3, 0.5, 1).mul(u.uDetail).toVar(); // fractal coasts and relief detail
+    const dn = patch ? null : mx_fractal_noise_float(dir.mul(80), 2, 2.3, 0.5, 1).mul(u.uDetail).toVar(); // fractal coasts and relief detail
     let aS = vec2(1, 1);
     if (patch) { // the real heights, interpolated; the slope vector from the CPU; terrain occlusion and sun shadow per vertex
       e = aH.toVar();
@@ -393,7 +414,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
     const dr = vec3(dir.x.mul(u.uCloudRot.x).add(dir.z.mul(u.uCloudRot.y)), dir.y, dir.z.mul(u.uCloudRot.x).sub(dir.x.mul(u.uCloudRot.y)));
     const hr = u.uHoleD.w.mul(R); // the hole's radius, m
     if (!OFF.has('cloud')) If(dist.greaterThan(0.0015), () => {
-      cn.assign(mx_noise_float(dr.mul(80)).mul(0.17).add(cheap ? float(0) : mx_noise_float(dr.mul(230)).mul(0.12)).mul(u.uDetail));
+      cn.assign(detail(dr.mul(80)).mul(0.17).add(cheap ? float(0) : detail(dr.mul(230)).mul(0.12)).mul(u.uDetail));
       cloudRaw.assign(sampleFace(night, N, normalize(dr)).g);
       const clear = smoothstep(u.uHoleD.w.mul(3.5), u.uHoleD.w.mul(9), length(dir.sub(u.uHoleD.xyz))); // (no cloud skin up against the lens)
       cloud.assign(sstep(0.3, 0.68, cloudRaw.add(cn)).mul(u.uClouds).mul(sstep(0.0015, 0.02, dist)).mul(clear));
@@ -430,7 +451,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
       wcol = mix(wcol, srgb(0.02, 0.17, 0.36), sstep(80, 1200, depth));
       wcol = mix(wcol, srgb(0.008, 0.09, 0.25), sstep(900, 3000, depth));
       wcol = mix(wcol, srgb(0.003, 0.04, 0.15), sstep(2600, 4600, depth));
-      wcol = wcol.mul(float(1).add(nm.mul(0.3)).add(mx_noise_float(vec3(wp.div(1700), 4.1)).mul(0.22).mul(fadeTo(6000, pxM)))); // broad tint variation
+      wcol = wcol.mul(float(1).add(nm.mul(0.3)).add(detail(vec3(wp.div(1700), 4.1)).mul(0.22).mul(fadeTo(6000, pxM)))); // broad tint variation
       const seen = exp(depth.negate().div(4.5)).mul(0.7); // how much of the seabed shows through
       let oc = mix(wcol, seabed.mul(wcol.mul(1.6).add(0.12)), seen);
       oc = mix(oc, srgb(0.84, 0.92, 0.98).mul(float(0.92).add(nm.mul(0.14))), iceO); // sea ice
@@ -486,12 +507,12 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
         const dw = mx_noise_vec3(dir.mul(R / 140e3)).mul(11e3 / R); // (a slow warp: the octaves bend, nothing runs in a straight lattice)
         const dW = dir.add(dw).toVar();
         const hillA = mix(0.05, 0.24, sstep(60, 1800, e.add(nm.mul(300)))).mul(float(1).sub(sstep(0.0, 4, e.negate())));
-        const hh = (d) => { let h = float(0); MID_L.forEach((Lm, i) => { h = h.add(mx_noise_float(d.mul(R / Lm).add(vec3(i * 3.7, i * 1.3, i * 5.1))).mul(wL[i]).mul(Lm * 0.25)); }); return h; };
+        const hh = (d) => { let h = float(0); MID_L.forEach((Lm, i) => { h = h.add(detail(d.mul(R / Lm).add(vec3(i * 3.7, i * 1.3, i * 5.1))).mul(wL[i]).mul(Lm * 0.25)); }); return h; };
         // two samples along the sun, not three on a tangent frame: the ridge still lights, at two thirds of the noise
-        const sunT = normalize(cross(dir, L).add(vec3(1e-3, 0, 0))), del = 1800 / R, h0 = hh(dW).toVar(), h1 = hh(dW.add(sunT.mul(del)));
+        const sunT = normalize(L.sub(dir.mul(dot(dir, L))).add(vec3(1e-5, 0, 0))), del = 1800 / R, h0 = hh(dW).toVar(), h1 = hh(dW.add(sunT.mul(del)));
         const g = h1.sub(h0).div(1800);
         ghill.assign(sunT.mul(g).mul(hillA));
-        M.addAssign(h0.mul(-0.00002).add(cheap ? float(0) : mx_noise_float(dW.mul(R / 2800).add(vec3(9.1, 4.4, 2.3))).mul(0.12).mul(wL[MID_L.length - 1])).mul(sstep(0.0, 6, e)).mul(mix(0.35, 1, sstep(0.05, 0.3, S.b))));
+        M.addAssign(h0.mul(-0.00002).add(cheap ? float(0) : detail(dW.mul(R / 2800).add(vec3(9.1, 4.4, 2.3))).mul(0.12).mul(wL[MID_L.length - 1])).mul(sstep(0.0, 6, e)).mul(mix(0.35, 1, sstep(0.05, 0.3, S.b))));
         slope.addAssign(abs(g).mul(hillA).mul(1.2));
       });
       const Te = T0.sub(max(e.sub(400), 0).div(9000)).add(nm.mul(0.05)).toVar();
@@ -500,7 +521,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
       const warmC = mix(mix(srgb(0.78, 0.63, 0.42), srgb(0.66, 0.57, 0.31), sstep(0.18, 0.42, M)), mix(srgb(0.36, 0.48, 0.17), srgb(0.09, 0.28, 0.11), sstep(0.6, 0.85, M)), sstep(0.42, 0.62, M));
       const coolC = mix(srgb(0.5, 0.5, 0.43), srgb(0.15, 0.26, 0.18), sstep(0.35, 0.55, M));
       const land = mix(mix(mildC, warmC, hot), coolC, cold).toVar();
-      const fine = mx_fractal_noise_float(dir.mul(300), 3, 2.2, 0.5, 1).mul(near).mul(u.uDetail);
+      const fine = grain(dir.mul(300)).mul(near).mul(u.uDetail);
       land.mulAssign(float(1).add(nm.mul(0.4)).add(fine.mul(0.3)));
       const rockC = mix(srgb(0.34, 0.33, 0.33), srgb(0.5, 0.45, 0.39), sstep(-0.3, 0.4, nm)), rockAmt = max(sstep(0.22, 0.6, slope), sstep(1900, 3800, e.add(nm.mul(600)))).toVar();
       const sr = vec2(st.x.mul(0.906).sub(st.y.mul(0.423)), st.x.mul(0.423).add(st.y.mul(0.906))); // (the wound's crack pattern: a turn from the cube's axes)
@@ -556,10 +577,10 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
         bigCol = mix(bigCol, srgb(0.3, 0.46, 0.2), step(0.9, bigR));
         const bigEdge = float(1).sub(sstep(0.0, 0.3, fC.g)).mul(0.28);
         land.assign(mix(land, mix(bigCol, land.mul(0.5), bigEdge), bigK.mul(0.5)));
-        const mot = mx_fractal_noise_float(dir.mul(650), 3, 2.1, 0.5, 1).mul(1.6).add(0.5).toVar(); // (smooth gradient noise: the baked value-noise tile shows its 5 km lattice as a plaid at this scale)
+        const mot = grain(dir.mul(650)).mul(1.6).add(0.5).toVar();
         urE.assign(sstep(0.35, 0.85, urbV.mul(mot.mul(1.1).add(0.35)).add(mot.sub(0.5).mul(0.5))).mul(0.55).mul(gM)); // (a city is a mottled tan patch in the green: from 477 km a metro belt is blotches, not a sheet) // (settlement: a ragged edge, the suburbs fray into the fields)
         // ---- woods: stands (a few km), canopy clumps, glades; a conifer / broadleaf / jungle mix by climate
-        const sn = mix(nz.r.sub(0.5).mul(0.72).add(nz.g.sub(0.5).mul(0.48)), mx_fractal_noise_float(dir.mul(380), 3, 2.0, 0.5, 1).mul(1.4), sstep(150, 600, pxM)); // stands: patches of a few km up close, smooth fractal blotches (no lattice) from a landmass
+        const sn = mix(nz.r.sub(0.5).mul(0.72).add(nz.g.sub(0.5).mul(0.48)), grain(dir.mul(380)).mul(1.4), sstep(150, 600, pxM));
         const cover = sstep(0.5, 0.9, M.add(cold.mul(0.15))).mul(1.2).add(sn.mul(0.8)).add(nm.mul(0.3)).sub(0.25).sub(cult.mul(0.4)).sub(urE.mul(0.5)); // wet land is wooded in patches; fields clear it
         const wood = sstep(0.0, 0.14, cover).mul(sstep(0.7, 0.4, Te).max(0.35)).mul(float(1).sub(rockAmt)).toVar();
         const cvv = mix(cA, cB, 0.4);
@@ -1111,6 +1132,7 @@ export class PlanetGlobe {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.u.detailVolume?.dispose();
     for (const t of [this.surfTex, this.nightTex, this.biteTex, this.trailTex, ...Object.values(this.gt)]) t.dispose();
     for (const g of [this.globe.geometry, this.patch.geometry, this.atmo.geometry, this.moon.geometry, this.dome.geometry]) g.dispose();
     for (const m of [this.material, this.patchMat, this.atmo.material, this.moon.material, this.dome.material, this.stars.material]) m.dispose();

@@ -81,8 +81,9 @@ class Fireworks {
 // hop/scatter/drift helpers write entity movers that city.js animates ('tumble', 'domino')
 function tumble(e, vx, vz, vy, spin, city) {
   if (e.obj || BUILDINGS.has(e.name)) return;
-  e.mover = { type: 'tumble', vx, vz, vy, spin, y0: e.y || 0, t: 0, prev: e.mover };
-  if (e.mover.prev?.type === 'tumble') e.mover.prev = e.mover.prev.prev;
+  // A second impact in flight must not turn the current altitude into a floor.
+  const airborne = e.mover?.type === 'tumble' ? e.mover : null;
+  e.mover = { type: 'tumble', vx, vz, vy, spin, y0: airborne ? airborne.y0 : e.y || 0, t: 0, prev: airborne ? airborne.prev : e.mover };
   city.place(e);
 }
 

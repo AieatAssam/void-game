@@ -14,7 +14,7 @@ export function makeEntity(p) {
     eater: undefined, fallT: undefined, panic: undefined, wasScared: undefined, cheer: undefined, hiding: undefined, hideT: undefined,
     sucked: undefined, tug: undefined, clog: undefined, clogCool: undefined, noSwallow: undefined, flying: undefined, tolled: undefined,
     // collisions (src/collide.js)
-    foot: undefined, shp: undefined, solid: undefined, cid: -1, inStatic: false, sx0: 0, sz0: 0, seen: 0, pairStamp: 0,
+    foot: undefined, shp: undefined, solid: undefined, cid: -1, inStatic: false, sx0: 0, sz0: 0, srot: 0, sscale: 1, seen: 0, pairStamp: 0,
     looseT: undefined, ox: undefined, oz: undefined,
   };
   for (const k in p) e[k] = p[k];

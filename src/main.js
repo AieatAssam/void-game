@@ -32,6 +32,7 @@ import { Army } from './army.js';
 import { Minimap } from './minimap.js';
 import { Ascension } from './ascend.js';
 import { P2, steerAxis, steerAssist, News, residents, quietDirector, quietEvents, quietChains, quietRivals } from './phase2.js';
+import { slideAlongContour } from './motion.js';
 
 // ?bisect: always the same scene, so runs compare (the menu's town and camera are otherwise whatever the player last
 // picked, with more or less lawn): Suburbia, seed 4242, morning, a fixed camera over lawns, road and houses
@@ -59,7 +60,7 @@ let shadowTick = 0;
 sun.shadow.camera.layers.enable(SHADOW_LAYER); // shadow-only stand-ins (city.js shadowProxies)
 // Longer lens: less perspective distortion on tall props and a truer miniature/tilt-shift read.
 const FOV = 26, LENS = Math.tan(THREE.MathUtils.degToRad(19)) / Math.tan(THREE.MathUtils.degToRad(FOV / 2));
-const camera = new THREE.PerspectiveCamera(FOV, 1, 0.5, 1600);
+const camera = new THREE.PerspectiveCamera(FOV, innerWidth / innerHeight, 0.5, 1600);
 const PITCH = THREE.MathUtils.degToRad(55);
 const post = new Post(renderer, scene, camera);
 const pain = new Pain(sfx).bind(post); // (hit feedback for every phase: src/pain.js)
@@ -265,7 +266,7 @@ function newRun(seed = randomSeed(), daily = false, card = 'none', mood = null, 
   }
   $('where').textContent = `${city.mood.name} · ${city.N}×${city.N} blocks · ${time}${mutator ? ` · ${MUTATORS[mutator].icon} ${MUTATORS[mutator].name}` : ''}${heat ? ` · 🔥 Heat ${heat}` : ''}${mode === 'blitz' ? ' · ⏱ Blitz' : ''}`;
   grass = new Grass(renderer, city.groundMeshes, city.half + 80, field, { density: +(new URLSearchParams(location.search).get('grass') ?? Q.grass), far: Q.grassFar,
-    lawns: city.tiles.filter((t) => t.type === 'park').map((t) => [t.cx, t.cz]) });
+    flat: true, lawns: city.tiles.filter((t) => t.type === 'park').map((t) => [t.cx, t.cz]) });
   scene.add(city.group, hole.group, grass.group);
   state = { playing: false, seed, daily, card, time: 0, belly: 1, eaten: 0, score: 0, best: hole.r, stars: 0,
     reverse: 0, jam: 0, slow: 0, invuln: 0, shake: 0, sealing: 0, hits: [], left: city.buildingsLeft(), combo: 0, comboT: 0, bonus: 0,
@@ -1557,7 +1558,7 @@ function endRun(won, why) {
 }
 
 // ---------- loop ----------
-const timer = new THREE.Clock();
+const timer = new THREE.Timer();
 const camTarget = new THREE.Vector3(hole.x, 0, hole.z);
 const _v = new THREE.Vector3();
 let camDist = 14 * LENS, camYaw = 0;
@@ -1709,14 +1710,17 @@ function perfOverlay(jsMs, subMs) {
     g.fillRect(x, y(v), Math.max(1, W / 600), H - y(v));
   }
 }
+const menuGate = frameGate(Math.min(30, FPS_CAP || 30));
 const gate = frameGate(); // (phones: at most 60 rendered frames a second, whatever the panel's refresh rate; ?fpscap=N)
 let lastPhase = 0;
 renderer.setAnimationLoop((now) => {
   if (window.__pause) return; // (dev: step with __tick / __snap)
-  if (!gate(now ?? performance.now())) return;
+  const preview = !state.playing && !state.over && !starting && !state.asc && state.phase === 1;
+  if (!(preview ? menuGate : gate)(now ?? performance.now())) return;
   if (state.phase !== lastPhase) { lastPhase = state.phase; post.resetGovernor(state.phase); } // (a new phase costs differently: old failures don't apply)
   const t0 = fpsEl && performance.now();
   if (fpsEl) perf.sub = 0;
+  timer.update();
   const wallDt = timer.getDelta();
   frame(Math.min(wallDt, 1 / 20), wallDt);
   if (fpsEl) { const all = performance.now() - t0; perfOverlay(all - perf.sub, perf.sub); }
@@ -1841,10 +1845,12 @@ function frame(dt, wallDt = dt) {
     if (state.phase === 2) { // the island's coast is the edge: the hole can wade into the shallows, no further
       const rr = Math.hypot(hole.x, hole.z), cr = city.terrain.coastR(hole.x, hole.z) + 25 - hole.r * 0.5;
       if (rr > cr) { hole.x *= cr / rr; hole.z *= cr / rr; }
-      const wall = (x, z) => city.terrain.mountain(x, z) > 0.22; // the mountains: slide along the foothills
-      if (wall(hole.x, hole.z)) {
+      if (city.terrain.mountain(hole.x, hole.z) > 0.22) {
         if (!state.saidWall) { state.saidWall = true; flash('Too steep: the mountains wall off the island', false); }
-        if (!wall(hole.x, pz)) hole.z = pz; else if (!wall(px, hole.z)) hole.x = px; else { hole.x = px; hole.z = pz; } }
+        const height = (x, z) => city.terrain.mountain(px + x, pz + z);
+        const [dx, dz] = slideAlongContour(hole.x - px, hole.z - pz, height, Math.max(0.22, height(0, 0)));
+        hole.x = px + dx; hole.z = pz + dz;
+      }
     }
     hole.vac = Math.max(0, (hole.vac || 0) - dt * state.mods.vacDecay);
     if (state.surgeTo) { // breakout surge
@@ -2101,7 +2107,9 @@ function frame(dt, wallDt = dt) {
   const low = post.lowSpec || LOW_FX;
   surfaceOn.value = 1; // low tiers use the lite (single-projection) shader instead of losing detail
   city.budget(camera, hole.r, low);
-  if (shadowTick++ % Math.max(1, post.opts?.shadowEvery || 1) === 0) { followSun(sun, camTarget); sun.shadow.needsUpdate = true; }
+  // The island camera sees hundreds of slow-moving casters at once.
+  const shadowInterval = Math.max(state.phase === 2 && hole.r >= 10 ? 3 : 1, post.opts?.shadowEvery || 1);
+  if (shadowTick++ % shadowInterval === 0) { followSun(sun, camTarget); sun.shadow.needsUpdate = true; }
   city.shadowCam = sun.shadow.camera; // the batched landmarks pack only what the shadow map can see
   city.cullTraffic(camera); // city-wide traffic: only what the camera or the shadow map sees
   grass.update(camTarget, camDist / LENS, low, camera);
@@ -2139,7 +2147,7 @@ function frame(dt, wallDt = dt) {
   news.update(dt, state.pop, state.playing && state.phase === 2);
   if (state.phase === 2) minimap.update(dt, { hole, rivals: rivals.holes, boss: director.boss?.alive ? director.boss : null, heli: director.seal?.heli });
   if (!window.__headless) {
-    if (document.visibilityState === 'visible' && !starting) post.watch(dt); // (the menu too: it's the first impression)
+    if (document.visibilityState === 'visible' && !starting && state.playing) post.watch(dt); // exclude the intentionally capped preview
     const ts = fpsEl && performance.now();
     post.render(look.grade || [1, 1, 1]);
     if (fpsEl) perf.sub += performance.now() - ts;

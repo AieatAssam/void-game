@@ -32,7 +32,7 @@ export class Collider {
 
   /** The collision shape of an entity right now (world space), or null if it doesn't collide. */
   shape(e) {
-    if (!e.alive || e.falling || e.flying || e.hiding > 0 || e.clog > 0 || !e.s || e.y > 1.2) return null;
+    if (!e.alive || e.falling || e.flying || e.hiding > 0 || e.clog > 0 || !e.s || (e.y > 1.2 && e.mover?.type !== 'tumble')) return null;
     const m = e.mover;
     if (m && SKIP.has(m.type)) return null;
     const f = (e.foot ??= this.footprint(e));
@@ -75,10 +75,10 @@ export class Collider {
       const e = ents[i];
       if (e.looseT > 0) e.looseT -= dt;
       if (e.sucked > 0 || e.mover?.type === 'tumble') e.looseT = SLEEP;
-      if (e.ox) { const d = Math.max(0, 1 - dt * 1.6); e.ox *= d; e.oz *= d; if (Math.abs(e.ox) + Math.abs(e.oz) < 1e-3) e.ox = e.oz = 0; }
+      if (e.ox || e.oz) { const d = Math.exp(-dt * 1.6); e.ox *= d; e.oz *= d; if (Math.abs(e.ox) + Math.abs(e.oz) < 1e-3) e.ox = e.oz = 0; }
       const awake = this.active(e);
       if (e.inStatic) {
-        if (!awake && e.alive && !e.falling && !(e.hiding > 0) && !(e.clog > 0) && e.s && e.x === e.sx0 && e.z === e.sz0) { e.cid = i; continue; }
+        if (!awake && e.alive && !e.falling && !(e.hiding > 0) && !(e.clog > 0) && e.s && e.x === e.sx0 && e.z === e.sz0 && e.rot === e.srot && e.s * (e.gs || 1) === e.sscale && !(e.y > 1.2) && !e.flying) { e.cid = i; continue; }
         e.inStatic = false;
         this.stale = (this.stale || 0) + 1;
       }
@@ -93,17 +93,21 @@ export class Collider {
         e.inStatic = true;
         e.sx0 = e.x;
         e.sz0 = e.z;
+        e.srot = e.rot;
+        e.sscale = e.s * (e.gs || 1);
       }
     }
     this.stamp = (this.stamp || 0) + 1;
     let pairs = 0, resolved = 0;
     const moved = (this.moved ??= new Set());
     moved.clear();
+    const contacts = (this.contacts ??= []);
+    contacts.length = 0;
     for (const a of act) {
       const sa = a.shp, wa = this.weight(a);
       if (a.cid < 0) continue;
       // anything already over a hole is on its way down: let it fall with its neighbours
-      if (overHole(sa, holes)) continue;
+      if (overHole(a, sa, holes)) continue;
       const x0 = Math.floor((sa.x - sa.r) / CELL), x1 = Math.floor((sa.x + sa.r) / CELL);
       const z0 = Math.floor((sa.z - sa.r) / CELL), z1 = Math.floor((sa.z + sa.r) / CELL);
       a.seen = this.stamp;
@@ -122,17 +126,33 @@ export class Collider {
               if (wa + wb === 0) continue;
               const dx = sb.x - sa.x, dz = sb.z - sa.z, rr = sa.r + sb.r;
               if (dx * dx + dz * dz >= rr * rr) continue;
+              // Airborne props can clear low obstacles but still hit tall walls.
+              if (a.mover?.type === 'tumble' || b.mover?.type === 'tumble') {
+                const dy = (a.gy + a.y) - (b.gy + b.y);
+                if (dy >= b.meta.height * b.s || -dy >= a.meta.height * a.s) continue;
+              }
               pairs++;
               if (!penetration(sa, sb, _n)) continue;
-              if (overHole(sb, holes)) continue;
+              if (overHole(b, sb, holes)) continue;
               resolved++;
               const ka = wa / (wa + wb), kb = wb / (wa + wb);
+              contacts.push(a, b);
+              impact(a, b, _n, ka, kb);
               push(a, -_n.x * _n.d * ka, -_n.z * _n.d * ka, moved);
               push(b, _n.x * _n.d * kb, _n.z * _n.d * kb, moved);
             }
           }
         }
       }
+    }
+    // A later contact can push a body back into a wall. Revisit just the
+    // touching pairs in reverse order, without another grid traversal.
+    for (let i = contacts.length - 2; i >= 0; i -= 2) {
+      const a = contacts[i], b = contacts[i + 1];
+      if (!penetration(a.shp, b.shp, _n) || _n.d < 0.001) continue;
+      const wa = this.weight(a), wb = this.weight(b), d = _n.d / (wa + wb);
+      push(a, -_n.x * d * wa, -_n.z * d * wa, moved);
+      push(b, _n.x * d * wb, _n.z * d * wb, moved);
     }
     for (const e of moved) this.city.place(e);
     this.stats.pairs = pairs;
@@ -176,9 +196,22 @@ function insert(grid, e, sh) {
   }
 }
 
-function overHole(sh, holes) {
+// Resolve closing speed along the contact normal. Preserve tangential motion
+// so a glancing impact slides along a wall instead of sticking to it.
+function impact(a, b, n, ka, kb) {
+  const u = a.mover?.type === 'tumble' ? a.mover : null;
+  const v = b.mover?.type === 'tumble' ? b.mover : null;
+  if (!u && !v) return;
+  const speed = ((u?.vx ?? 0) - (v?.vx ?? 0)) * n.x + ((u?.vz ?? 0) - (v?.vz ?? 0)) * n.z;
+  if (speed <= 0) return;
+  const impulse = speed * (speed > 1 ? 1.24 : 1);
+  if (u) { u.vx -= impulse * ka * n.x; u.vz -= impulse * ka * n.z; }
+  if (v) { v.vx += impulse * kb * n.x; v.vz += impulse * kb * n.z; }
+}
+
+function overHole(e, sh, holes) {
   for (const q of holes) {
-    if (q.hidden) continue;
+    if (q.hidden || e.noSwallow || e.meta.tier >= q.r * 0.95) continue;
     const dx = sh.x - q.x, dz = sh.z - q.z;
     if (dx * dx + dz * dz < q.r * q.r) return true;
   }

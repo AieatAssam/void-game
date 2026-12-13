@@ -3,6 +3,9 @@ with an eyebrow over the upstairs window, brick chimney, a rose-covered porch an
 from kit import *
 
 
+DETAIL = 0.95
+
+
 def build():
     D, W, H = 4.2, 5.6, 2.9
     p = [box('walls', (D, W, H), loc=(0, 0, H / 2), color='white', bev=0.14),
@@ -36,10 +39,10 @@ def build():
           box('chimney', (0.8, 0.8, 2.6), loc=(-D / 2 + 0.6, W / 2 - 0.9, H + 1.6), color='brick_wall', bev=0.08),
           box('chimcap', (1.0, 1.0, 0.15), loc=(-D / 2 + 0.6, W / 2 - 0.9, H + 2.95), color='ink', bev=0.04),
           cyl('pot', 0.15, 0.4, loc=(-D / 2 + 0.6, W / 2 - 0.9, H + 3.0), color='terracotta', seg=12, bev=0.03)]
-    p += window_grid(D / 2 + 0.02, 0, 1.3, 0.7, 0.8, 2, 1, 1.9, 0, '+x', frame='white')
-    p += window_grid(-D / 2 - 0.02, 0, 1.3, 0.7, 0.8, 2, 1, 1.6, 0, '-x', frame='white')
+    p += window_grid(D / 2 + 0.02, 0, 1.3, 0.7, 0.8, 2, 1, 1.9, 0, '+x', color='glass', frame='white')
+    p += window_grid(-D / 2 - 0.02, 0, 1.3, 0.7, 0.8, 2, 1, 1.6, 0, '-x', color='glass', frame='white')
     for s in (-1, 1):
-        p += window_grid(0, s * (W / 2 + 0.02), 1.3, 0.7, 0.8, 1, 1, 0, 0, '+y' if s > 0 else '-y', frame='white')
+        p += window_grid(0, s * (W / 2 + 0.02), 1.3, 0.7, 0.8, 1, 1, 0, 0, '+y' if s > 0 else '-y', color='glass', frame='white')
     # climbing roses round the porch, and a picket-fenced front garden
     for k in range(9):
         a = k / 8
@@ -50,7 +53,12 @@ def build():
         if abs(y) < 0.6:
             continue
         p.append(box(f'pk{k}', (0.06, 0.12, 0.7), loc=(D / 2 + 1.7, y, 0.35), color='white', bev=0.02, seg=1))
-    p.append(box('rail', (0.05, W - 0.3, 0.08), loc=(D / 2 + 1.7, 0, 0.55), color='white', bev=0.02, seg=1))
+    # Leave a walkable gate between the pickets. Side windows face the roads.
+    for side in (-1, 1):
+        p.append(box('rail', (0.05, 1.85, 0.08), loc=(D / 2 + 1.7, 1.7 * side, 0.55), color='white', bev=0))
+        p += window_grid(0, side * W / 2, 1.5, 0.74, 0.91, 2, 1, 1.1, 0, '+y' if side > 0 else '-y', color='glass', frame='wood')
+        for x in (-0.92, 0.92):
+            p.append(box('mullion', (0.055, 0.05, 0.91), loc=(x, side * (W / 2 + 0.13), 1.5), color='white', bev=0))
     for k, y in enumerate((-2.0, -1.3, 1.3, 2.0)):
         p.append(blob(f'bush{k}', 0.35, (D / 2 + 1.1, y, 0.3), ('foliage', 'foliage_lt')[k % 2], seed=k, amp=0.2, seg=10))
-    return finish(tag(join(p, 'cottage'), 'region'))
+    return finish(tag(join(p, 'cottage'), 'region'), tier=3.345, mass=112.546)

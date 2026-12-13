@@ -8,6 +8,7 @@ import { groundMaterial, groundMaskMaterial, crumbleMaterial } from './surface.j
 import { Terrain } from './terrain.js';
 import { planEvent } from './events.js';
 import { MAX_HOLES } from './hole.js';
+import { advanceTumble, advanceFall } from './motion.js';
 import { Collider } from './collide.js';
 import { makeEntity } from './entity.js';
 import { Q } from './quality.js';
@@ -724,7 +725,7 @@ export class City {
     }
     this.drivers ??= this.entities.filter((q) => q.mover?.type === 'drive');
     for (const o of this.drivers) {
-      if (o === e || !o.alive || o.falling || o.mover.type !== 'drive' || (m.axis === 'x' && o.mover.axis !== 'x')) continue;
+      if (o === e || !o.alive || o.falling || o.mover?.type !== 'drive' || (m.axis === 'x' && o.mover.axis !== 'x')) continue;
       const dx = o.x - e.x, dz = o.z - e.z, ahead = dx * fx + dz * fz, side = Math.abs(dx * fz - dz * fx);
       if (ahead > 0 && ahead < e.meta.tier + o.meta.tier + 1.5 && side < (o.mover.axis === m.axis ? 1.2 : o.meta.tier + 0.6)) return false;
     }
@@ -998,6 +999,7 @@ export class City {
       if (!groups.has(k)) groups.set(k, { name: e.name, list: [], mover: !!e.mover, roams, reserve, crumb: !!e.mover?.crumb, v: e.mover?.v });
       groups.get(k).list.push(e);
     }
+    this.crumbGroups = this.crumbBlocks = null;
     this.meshes = [];
     const duckK = this.assets.rubber_duck?.meta.tier || 0.5;
     for (const g of groups.values()) {
@@ -1188,9 +1190,9 @@ export class City {
         this.caster(m, u.geos, lodOf(d), d < castD);
         continue;
       }
-      m.visible = u.tier >= holeR * (this.tinyK ?? (Q.software ? 0.08 : 0.03)) && (!u.list || u.list.some((e) => e.alive)); // idle pools and eaten groups cost nothing
+      m.visible = u.tier >= holeR * (this.tinyK ?? (Q.software ? 0.08 : 0.03)) && (u.crumb || !u.list || u.list.some((e) => e.alive)); // idle pools and eaten groups cost nothing
       // roaming traffic spans the whole city, so it can't be distance-LOD'd per instance: mid detail, low when zoomed out
-      const d = u.crumb ? (holeR > 16 ? 999 : 30 * K) : u.roams ? (holeR > 4 ? 999 : 30) : camera.position.distanceTo(m.boundingSphere.center) - m.boundingSphere.radius;
+      const d = u.crumb ? (holeR >= 10 ? Infinity : 30 * K) : u.roams ? (holeR > 4 ? Infinity : 30) : camera.position.distanceTo(m.boundingSphere.center) - m.boundingSphere.radius;
       m.geometry = u.geos[lodOf(d)];
       // Shadow pass budget: only near chunks cast; city-wide movers (never culled) cast only up close; Phase 2 crumbs
       // (trees, hedges) keep casting while they're still a visible fraction of the hole
@@ -1238,29 +1240,45 @@ export class City {
   }
 
   /**
-   * Phase 2 crumbs (tens of thousands of static trees, hedges, rocks): bucketed once into 128 m cells; each frame only
+   * Phase 2 crumbs (tens of thousands of static trees, hedges, rocks): bucketed once into 32 m cells; each frame only
    * the cells in the view or shadow frustum are tested and packed (per-instance tests were 2+ ms a frame).
    */
   cullCrumbs(sc) {
-    const groups = this.meshes.filter((m) => m.userData.crumb && m.userData.cull);
+    const groups = this.crumbGroups ??= this.meshes.filter((m) => m.userData.crumb && m.userData.cull);
     if (!groups.length) return;
-    if (!this.crumbCells) {
-      const cells = new Map(), C = 128;
+    if (!this.crumbBlocks) {
+      const cells = new Map(), blocks = new Map(), C = 32;
       for (const m of groups) {
         m.userData.list.forEach((e, i) => {
           const k = Math.floor(e.x / C) * 4096 + Math.floor(e.z / C);
           let cell = cells.get(k);
-          if (!cell) cells.set(k, (cell = { box: new THREE.Box3(new THREE.Vector3(Math.floor(e.x / C) * C, Infinity, Math.floor(e.z / C) * C), new THREE.Vector3(Math.floor(e.x / C) * C + C, -Infinity, Math.floor(e.z / C) * C + C)), lists: new Map() }));
-          cell.box.min.y = Math.min(cell.box.min.y, e.gy - 2);
-          cell.box.max.y = Math.max(cell.box.max.y, e.gy + (e.meta.height || 5) + 2);
+          if (!cell) {
+            const blockId = Math.floor(e.x / 256) * 4096 + Math.floor(e.z / 256);
+            let block = blocks.get(blockId);
+            if (!block) blocks.set(blockId, block = { box: new THREE.Box3(), cells: [] });
+            cell = { box: new THREE.Box3(), lists: new Map() };
+            cells.set(k, cell);
+            block.cells.push(cell);
+          }
+          const y = e.gy + e.y, pad = e.meta.tier + 1;
+          cell.box.min.min(_p.set(e.x - pad, y - 2, e.z - pad));
+          cell.box.max.max(_p.set(e.x + pad, y + (e.meta.height || 5) + 2, e.z + pad));
           if (!cell.lists.has(m)) cell.lists.set(m, []);
           cell.lists.get(m).push(i);
         });
       }
-      for (const cell of cells.values()) cell.box.expandByScalar(4);
-      this.crumbCells = [...cells.values()];
+      this.crumbBlocks = [...blocks.values()];
+      for (const block of this.crumbBlocks) {
+        for (const cell of block.cells) block.box.union(cell.box.expandByScalar(4));
+      }
     }
-    const vis = this.crumbCells.filter((cell) => _fv.intersectsBox(cell.box) || (sc && _fs.intersectsBox(cell.box)));
+    const vis = [];
+    for (const block of this.crumbBlocks) {
+      if (!_fv.intersectsBox(block.box) && !(sc && _fs.intersectsBox(block.box))) continue;
+      for (const cell of block.cells) {
+        if (_fv.intersectsBox(cell.box) || (sc && _fs.intersectsBox(cell.box))) vis.push(cell);
+      }
+    }
     const previous = this.crumbVisibleCells;
     if (!previous || vis.length !== previous.length || vis.some((cell, i) => cell !== previous[i])) {
       this.crumbVisibleCells = vis;
@@ -1601,16 +1619,7 @@ export class City {
             e.x = tt.x; e.z = tt.z; e.y = tt.y + 0.36 * tt.s; e.s = tt.s;
           }
         } else if (m.type === 'tumble') { // knocked loose (blast, fireworks hop, quake): fly, bounce, settle
-          e.x += m.vx * dt; e.z += m.vz * dt;
-          const f = Math.max(0, 1 - dt * 2.5);
-          m.vx *= f; m.vz *= f;
-          m.vy -= 9.8 * dt;
-          e.y += m.vy * dt;
-          if (e.y <= m.y0) { e.y = m.y0; m.vy = m.vy < -2 ? -m.vy * 0.3 : 0; }
-          e.rot += m.spin * dt;
-          m.spin *= Math.max(0, 1 - dt * 2);
-          e.tilt = Math.min(0.5, Math.abs(m.spin) * 0.03);
-          if (m.t > 1.6 && e.y <= m.y0 + 1e-3 && Math.hypot(m.vx, m.vz) < 0.3) { e.mover = m.prev ?? null; e.tilt = 0; e.y = m.y0; e.looseT = 3; }
+          advanceTumble(e, m, dt);
         } else if (m.type === 'domino') { // a neighbour fell: rock, and sometimes topple toward the hole and slide
           e.tiltDir = m.dir;
           if (!m.topple || m.t < 0.9) {
@@ -1693,9 +1702,9 @@ export class City {
       if (c.z - ccz > 700) c.z -= 1400; else if (c.z - ccz < -700) c.z += 1400;
       this.place(c);
     }
+    this.collide.step(dt, holes); // upload collision corrections in the same frame
     for (const mesh of this.dirty) mesh.instanceMatrix.needsUpdate = true;
     this.dirty.clear();
-    this.collide.step(dt, holes); // nothing overlaps: people step round cars, dragged things slide round obstacles
     return eaten;
   }
 
@@ -1723,22 +1732,7 @@ export class City {
       e.alive = false;
       return;
     }
-    // Slide fully over the opening before sinking, and only tip as far as keeps the object inside the
-    // well - nothing ever pokes through the ground outside the hole.
-    const tier = e.meta.tier, h = Math.max(0.3, e.meta.height);
-    const d = Math.hypot(e.x - hole.x, e.z - hole.z);
-    e.fallT = (e.fallT || 0) + dt;
-    const inside = d + tier * 0.9 <= hole.r || e.fallT > (this.mutator === 'lowgrav' ? 3 : 1.2); // (timeout: a shrinking hole still finishes the job)
-    const low = this.mutator === 'lowgrav'; // Low Gravity: falls take 2.5x longer, things float up as they tip in
-    const k = Math.min(1, dt * (inside ? 2.5 : 7) / (low ? 2.5 : 1));
-    e.x += (hole.x - e.x) * k;
-    e.z += (hole.z - e.z) * k;
-    if (inside) {
-      e.vy += (low ? 30 / 6.25 : 30) * dt;
-      e.y -= e.vy * dt;
-    } else if (low) e.y = Math.min(e.y + dt * 0.8, 0.9);
-    const room = Math.max(0.02, hole.r - tier * 0.95);
-    e.tilt = Math.min(e.tilt + dt * 3, 1.2, Math.atan2(room, h * 0.6));
+    advanceFall(e, hole, dt, this.mutator === 'lowgrav');
     this.place(e);
     if (e.y < -(e.meta.height + 1.5)) {
       e.s = 0;

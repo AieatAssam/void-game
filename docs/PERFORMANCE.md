@@ -248,3 +248,20 @@ Seed 7, a land anchor, the high-tier 129² grid, unsliced. One height pass is 23
 | 140 km | 17.8 km | 26.0 ms | 1.2 ms | 0.1 ms |
 
 `docs/wip-loop3-perf.patch` lowered `T3.rodK` from 18 to 14. That is threat damage, not a frame-time fix, and it was not applied. The patch's pixel-ratio hysteresis was.
+
+## WebGPU frame comparison
+
+Use production previews of the two builds on separate ports. Run the following from the project root with Chrome and Playwright installed.
+
+```sh
+BASE_PORT=5193 PORT=5192 PHASES=1,2,3,4 node tools/city-frame-time.mjs '.shots/phase-{phase}.png'
+PORT=5192 PHASES=2 PROFILE=1 node tools/city-frame-time.mjs
+```
+
+The runner uses seed 7, noon, a 1280 × 720 viewport and a fixed 1.5× pixel ratio. Phase 2 places a 14 m hole beside a populated village. The runner pauses normal animation and advances the simulation one tick at a time. Each build warms up for 25 frames. Six batches of 20 measured frames alternate between builds, reversing order each time. The camera and simulation can advance slightly differently during startup.
+
+The elapsed time includes simulation, submission and waiting for the WebGPU queue to finish. Live rendering overlaps CPU and GPU work, so use the in-game `?fps` overlay for live frame rates. Compare the median and 90th percentile alongside the mean and geometry counters. Close unrelated GPU-heavy applications before drawing conclusions.
+
+Omit `BASE_PORT` for a single build. `PROFILE=1` then includes CPU samples and the largest visible mesh groups. `PR` sets the candidate's pixel ratio only. For example, `PR=1.215` tests the island ceiling on an automatic high-tier display whose starting maximum is 1.5×. Always label comparisons made at different scales.
+
+The runner checks for GPU validation errors, camera distortion and accidental offscreen rendering. On Three.js r187, recheck startup and resize after changing warm-up. A scene pass left bound as the output target can produce normal draw counts with an empty canvas.

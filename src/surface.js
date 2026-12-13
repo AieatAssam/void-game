@@ -220,7 +220,7 @@ function buildToy(mat, { ground = false, holes = null, seed = float(instanceInde
     } else {
       c.mulAssign(mix(1, tri.ao, k.mul(0.7)));
       // grounding: a little darker where things meet the floor
-      c.mulAssign(mix(0.82, 1.0, smoothstep(0.0, 0.7, positionGeometry.y)));
+      c.mulAssign(mix(0.71, 1.0, smoothstep(0.0, 0.55, positionGeometry.y)));
       c.assign(select(water, mix(vec3(0.02, 0.06, 0.07), pal.rgb, 0.2), c));
       // repeated props aren't clones: a small per-instance warm/cool + value jitter (never on buildings)
       const j1 = hash(seed.mul(1.37).add(objectFlags.z.mul(17.1))), j2 = hash(seed.mul(3.11).add(5.3));
@@ -235,7 +235,9 @@ function buildToy(mat, { ground = false, holes = null, seed = float(instanceInde
       // glass: dark, deep interiors instead of opaque paint; on high, buildings get parallax 'fake rooms'
       // (interior mapping in world space: rooms 3.6 x 3.1 m, each with its own wall tint and a floor/ceiling)
       if (!OFF.has('glass')) {
-        let inside = pal.rgb.mul(0.18);
+        // Cool sky at the top of glass, warm reflected pavement below the sill.
+        const sky = smoothstep(0.5, 2.1, positionGeometry.y);
+        let inside = pal.rgb.mul(mix(vec3(0.12, 0.105, 0.09), vec3(0.18, 0.26, 0.34), sky));
         if (high) {
           const room = vec3(3.6, 3.1, 3.6);
           const d = normalize(positionWorld.sub(cameraPosition));
@@ -261,7 +263,8 @@ function buildToy(mat, { ground = false, holes = null, seed = float(instanceInde
 
   // ---- roughness / metalness: scan roughness on textured swatches, remapped around the swatch's finish
   const scanRough = clamp(tri.rough.mul(0.6).add(orm.g.mul(0.5)), 0.04, 1);
-  mat.roughnessNode = select(water, float(0.04), mix(orm.g, scanRough, k.mul(select(paint, float(0.3), float(1)))));
+  const finish = mix(orm.g, scanRough, k.mul(select(paint, float(0.3), float(1))));
+  mat.roughnessNode = ground ? select(water, float(0.04), finish) : select(glass, float(0.16), finish);
   mat.metalnessNode = ground ? select(sw.equal(21), float(0.6), orm.b) : select(sw.equal(SW.steel).and(plateOK.not()), float(0.85), orm.b);
   if (!ground && full) {
     // vehicles: glossy clearcoat over the body paint
@@ -420,10 +423,11 @@ export function groundMaterial(holeField, topOnly = false) {
 
 
 /** Grass mask pass (src/grass.js): R = lawn density from the swatch table, G = ground height, B = wildness. */
+export const MASK_LIFT = 0.3; // depth priority over settlement terrain, never part of blade height
 export function groundMaskMaterial(wild = 0, density = 1) {
   const m = new THREE.MeshBasicNodeMaterial({ fog: false });
   const info = GND_TABLE.element(swatchIndex());
   const grass = info.x.equal(L.grass).select(float(density), float(0));
-  m.colorNode = vec4(grass, positionWorld.y, wild, 1);
+  m.colorNode = vec4(grass, positionWorld.y.sub(MASK_LIFT), wild, 1);
   return m;
 }

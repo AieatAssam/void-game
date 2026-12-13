@@ -5,9 +5,9 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn, uniform, uniformArray, texture, vec2, vec3, vec4, float, int, instanceIndex, positionGeometry, hash, sin, cos, mix,
-  smoothstep, max, length, normalize, pow, cameraViewMatrix, varying, positionWorld, Discard, If, uv, time,
+  smoothstep, max, dot, length, normalize, pow, cameraViewMatrix, varying, positionWorld, Discard, If, uv, time,
 } from 'three/tsl';
-import { world } from './surface.js';
+import { world, MASK_LIFT } from './surface.js';
 import { Q } from './quality.js';
 import { MAX_HOLES } from './hole.js';
 import { wind } from './vegetation.js';
@@ -17,10 +17,10 @@ const MASK_RES = 2048;
 const COVER_RES = 512; // CPU copy of the mask (about 1 m per texel): which patches have any grass at all
 
 /**
- * A tapered blade, y 0..1 along it, x -0.5..0.5 across. levels 3 = 5 triangles (near ring: the bend reads);
- * levels 1 = a single triangle (far ring, beyond ~24 m, where a blade is a few pixels wide: same silhouette, 1/5 the work).
+ * A tapered blade, y 0..1 along it, x -0.5..0.5 across. levels 2 = 3 triangles (near ring: the bend reads);
+ * levels 1 = a single triangle (far ring, beyond ~24 m, where a blade is a few pixels wide: same silhouette, 1/3 the work).
  */
-function bladeGeometry(levels = 3) {
+function bladeGeometry(levels = 2) {
   const pos = [], uvs = [], idx = [];
   for (let i = 0; i < levels; i++) {
     const y = i / levels;
@@ -49,7 +49,11 @@ export class Grass {
    * renderer: used once for the mask pass. groundMeshes: meshes to rasterise, each with userData.grassMask
    * (a NodeMaterial writing vec4(density, height, wild, 1)). extent: half-size of the masked square (m).
    */
-  constructor(renderer, groundMeshes, extent, holeField, { density = 1, far: withFar = true, lawns = [] } = {}) {
+  constructor(renderer, groundMeshes, extent, holeField, { density = 1, far: withFar = true, lawns = [], flat = false } = {}) {
+    // A tall terrain box projects far outside the visible lawn at oblique angles.
+    // Flat city tiles only need clearance for curbs and blade tips.
+    this.minY = flat ? -1 : -20;
+    this.maxY = flat ? 1 : 40;
     this.lawns = lawns; // tile centres that are mostly lawn (parks): used to tell which way up the readback came
     this.extent = extent;
     this.group = new THREE.Group();
@@ -125,7 +129,7 @@ export class Grass {
       saved.push([m, m.material, m.parent, m.layers.mask]);
       // paved tiles sit exactly on levelled terrain (the Phase 2 settlement pads): lifted for this pass, they win the
       // depth test, or the terrain's meadow leaked through in ragged patches and grew grass on the paving
-      if (m.userData.ground) m.position.y += 0.3;
+      if (m.userData.ground) m.position.y += MASK_LIFT;
       m.material = m.userData.grassMask;
       m.layers.set(7);
       scene.add(m); // (removed from its parent while we draw)
@@ -139,14 +143,14 @@ export class Grass {
     renderer.setRenderTarget(prevTarget);
     renderer.setClearColor(prevClear, prevAlpha);
     for (const [m, mat, parent, layers] of saved) {
-      if (m.userData.ground) m.position.y -= 0.3;
+      if (m.userData.ground) m.position.y -= MASK_LIFT;
       m.material = mat;
       m.layers.mask = layers;
       parent ? parent.add(m) : scene.remove(m);
     }
   }
 
-  layer(offsets, perPatch, widthScale, holes, cellSize, levels = 3) {
+  layer(offsets, perPatch, widthScale, holes, cellSize, levels = 2) {
     const side = Math.ceil(Math.sqrt(perPatch));
     const spacing = cellSize / side;
     // the patches actually drawn this frame (the ones with grass) are packed at the front; active = how many
@@ -189,13 +193,13 @@ export class Grass {
     // frame was most of grass's cost, and it's worth more as frame rate than as motion); only sinking into a hole stays
     let inHole = float(0);
     for (let i = 0; i < MAX_HOLES; i++) {
-      const q = holes.element(i);
-      inHole = max(inHole, q.z.greaterThan(0).and(length(wxz.sub(q.xy)).lessThan(q.z.add(0.05))).select(1, 0));
+      const q = holes.element(i), delta = wxz.sub(q.xy), limit = q.z.add(0.05);
+      inHole = max(inHole, q.z.greaterThan(0).and(dot(delta, delta).lessThan(limit.mul(limit))).select(1, 0));
     }
     const lean = vec2(wind.dir).mul(0.12).add(facing.mul(h2.sub(0.5).mul(0.5))); // (a fixed, varied lean)
     const y = positionGeometry.y;
     const bend = y.mul(y);
-    const width = mix(0.05, 0.065, wild).mul(widthScale).mul(this.widen).mul(h1.mul(0.5).add(0.75));
+    const width = mix(0.05, 0.065, wild).mul(keep.select(1, 0)).mul(widthScale).mul(this.widen).mul(h1.mul(0.5).add(0.75));
     const across = vec2(facing.y.negate(), facing.x).mul(positionGeometry.x.mul(width).mul(float(1).sub(y.mul(0.85))));
     const off = lean.mul(bend).mul(bladeH);
     const topY = bladeH.mul(y).mul(float(1).sub(length(lean).mul(bend).mul(0.35)));
@@ -241,6 +245,8 @@ export class Grass {
     this.fadeFar.value = Math.min(66, 26 + camDist * 0.55);
     // blades are sub-pixel once the camera pulls far back: shrink them away and let the ground texture take over
     this.zoomFade.value = 1 - THREE.MathUtils.smoothstep(camDist, 42, 75);
+    this.group.visible = !this.hidden && this.zoomFade.value > 0.01;
+    if (!this.group.visible) return;
     // the far ring (beyond +-30 m) only matters once blades are drawn that far out
     if (this.layers[1]) this.layers[1].visible = !lowSpec && camDist < 60 && this.fadeFar.value > 34;
     // only patches with grass get blades (the grass test re-runs when the patch grid moves or the coverage map arrives)
@@ -267,8 +273,8 @@ export class Grass {
         const dx = Math.max(x - fx, 0, fx - x - cs), dz = Math.max(z - fz, 0, fz - z - cs);
         if (dx * dx + dz * dz > far2) continue; // blades out here are faded to nothing
         if (camera) {
-          _box.min.set(x - 1, -20, z - 1);
-          _box.max.set(x + cs + 1, 40, z + cs + 1);
+          _box.min.set(x - 1, this.minY, z - 1);
+          _box.max.set(x + cs + 1, this.maxY, z + cs + 1);
           if (!_frustum.intersectsBox(_box)) continue;
         }
         list[k++].copy(o);
@@ -285,7 +291,6 @@ export class Grass {
       l.count = Math.round(u.activeN * u.perPatch * (lowSpec ? 0.5 : 1) * k);
       if (!u.activeN) l.count = 0;
     }
-    this.group.visible = !this.hidden && this.zoomFade.value > 0.01; // (hidden: the GPU bisect's grass step)
   }
 
   dispose() {

@@ -146,14 +146,17 @@ async function loadProps(U, maxN = {}) {
   const loader = new GLTFLoader(), m = new THREE.MeshBasicNodeMaterial({ fog: false });
   m.colorNode = Fn(() => {
     const vc = vertexColor(), n = normalize(normalView), ndl = dot(n, U.sun), wrap = smoothstep(-0.2, 0.9, ndl), lit = float(U.amb).add(0.16).add(wrap.mul(1.1));
-    return vec4(mix(vc.rgb.mul(lit), vc.rgb.mul(2.4), vc.a), 1);
+    // Cool skylight along silhouettes separates dark panels from the star field.
+    const rim = pow(float(1).sub(abs(dot(n, normalize(positionView))).min(1)), 3);
+    const paint = vc.rgb.mul(lit).add(vec3(0.08, 0.16, 0.29).mul(rim).mul(wrap.mul(0.6).add(0.4)));
+    return vec4(mix(paint, vc.rgb.mul(2.4), vc.a), 1);
   })();
   const out = {};
   await Promise.all(Object.keys(PROPS).map(async (name) => {
     try {
       const g = await loader.loadAsync(`${import.meta.env.BASE_URL}models/space/${name}.glb`); let geo = null;
       g.scene.traverse((o) => { if (o.isMesh && !geo) geo = o.geometry; });
-      const mesh = new THREE.InstancedMesh(geo, m, maxN[name] ? maxN[name] + (name === 'neutron_star' ? 4 : 1) : PROP_CAP[name] || 12); mesh.frustumCulled = false; mesh.count = 0; out[name] = mesh;  // (capacity = the most any tier lays out, plus a few: the mesh draws its whole capacity)
+      const mesh = new THREE.InstancedMesh(geo, m, maxN[name] ? maxN[name] + (name === 'neutron_star' ? 4 : 1) : PROP_CAP[name] || 12); mesh.frustumCulled = false; mesh.count = 0; out[name] = mesh;
     } catch (e) { console.warn('space prop', name, e); }
   }));
   return out;
@@ -298,7 +301,6 @@ export class SpaceGame {
     this.phase = 'play'; this.sweepT = 0; this.tierGulps = 0; this.fuel = 0; this.combo = 0; this.comboT = 0; this.boostT = 0; this.storm = null; this.stormT = 22 + this.t * 0; this.rnd = rng(seed * 31 + tier.id); this.hrnd = rng(seed * 53 + tier.id); this.herdT = 0.25; this.herdO = { hx: 0, hz: 0, w: (b, k) => weight(b, k, tier.wexp ?? 0.65), view: 1, moves: BURST, moved: 0, reused: 0 }; this.rival = null; this.rivalT = 18 * this.k.rivalT; this.rivalHit = 0; this.hb = null; // (the human bot's clock is the tier's)
     this.ctx.state.tier = tier.id;
     this.rings.visible = this.bodies.some((b) => b.ring); // (no ring bodies in this tier: the ring mesh is not drawn at all)
-    this.propUse = new Set(this.bodies.filter((b) => b.k === K.prop).map((b) => b.model)); // (a model this tier never uses is not drawn at all)
   }
 
   placeCamera(dt) {
@@ -386,6 +388,8 @@ export class SpaceGame {
     if (this.phase === 'play') { this.stormStep(dt, ctx); this.rivalStep(dt, ctx); } this.extrasStep(dt, ctx);
     // ---- the hole against the bodies
     let eatenNow = 0; this.nibS = 0;
+    const magnet = this.pw('magnet'), pullRange = (magnet ? 7 : 3.4) * this.k.reach * r;
+    const contactRange = Math.max(r, pullRange);
     this.chunkT -= dt;
     for (const o of this.bodies) {
       if (o.state === 2) continue;
@@ -394,11 +398,21 @@ export class SpaceGame {
         if (o.f >= 1) { o.state = 2; this.pay(o, o.w * o.hp, ctx); eatenNow++; this.live--; }
         continue;
       }
-      const ex = o.x - this.hx, ez = o.z - this.hz, d = Math.hypot(ex, ez), b = o.b;
-      if (d > 8 * r + b && this.phase === 'play') continue;
+      let ex = o.x - this.hx, ez = o.z - this.hz;
+      const b = o.b, d2 = ex * ex + ez * ez;
+      if (d2 > (contactRange + b) ** 2 && this.phase === 'play') continue;
+      let d = Math.sqrt(d2);
       if (b <= 0.85 * r) {
-        const reach = (this.pw('magnet') ? 7 : 3.4) * this.k.reach * r + b;
-        if (d < reach && this.phase === 'play') { const k = 1 - Math.max(0, d - b) / reach, pull = Math.min(d, (this.pw('magnet') ? 4 : 2.8) * this.vk * r * k * k * dt); if (d > 1e-6) { o.x -= ex / d * pull; o.z -= ez / d * pull; o.orbit = false; o.vx = o.vz = 0; } } // (the pull keeps pace with the hole: 2.8 r/s peak against the old 0.95 r/s, x vk now; never past the centre)
+        const reach = pullRange + b;
+        if (d < reach && d > 1e-6 && this.phase === 'play') {
+          const k = 1 - Math.max(0, d - b) / reach;
+          const pull = Math.min(d, (magnet ? 4 : 2.8) * this.vk * r * k * k * dt);
+          const scale = 1 - pull / d;
+          ex *= scale; ez *= scale; d -= pull;
+          o.x = this.hx + ex; o.z = this.hz + ez;
+          o.orbit = false; o.vx = o.vz = 0;
+        }
+        // Start the animation at the post-pull radius, even on a long frame.
         if (d < r + 0.15 * b) this.capture(o, ex, ez, d, r);
       } else if (d < b + 0.5 * r) { // too big to swallow: eaten from the rim, a chunk at a time
         const s = clamp01((b + 0.5 * r - d) / r), dh = Math.min(o.hp, NIB * (o.key ? 1.4 : 1) * (r / b) ** 2 * s * dt);
@@ -626,7 +640,8 @@ export class SpaceGame {
     const put = (mesh, bm, idx, kind, o, px, pz, s3, sy, sz2, yaw, heat, spinTilt = true) => {
       const at = bm.aT.array, aa = bm.aA.array, ab = bm.aB.array;
       _p.set(px, 0, pz);
-      if (spinTilt) { _e.set(o.k === K.rock || o.k === K.comet ? 0.35 * Math.sin(o.id) : -Math.PI / 2 + 0.5 * Math.sin(o.id), o.spin, 0.45 * Math.cos(o.id * 1.7)); _q.setFromEuler(_e); } // (a world's pole points up the screen, tilted: its bands read as bands) else _q.setFromAxisAngle(_y, yaw);
+      if (spinTilt) { _e.set(o.k === K.rock || o.k === K.comet ? 0.35 * Math.sin(o.id) : -Math.PI / 2 + 0.5 * Math.sin(o.id), o.spin, 0.45 * Math.cos(o.id * 1.7)); _q.setFromEuler(_e); }
+      else _q.setFromAxisAngle(_y, yaw); // stretch along the capture spiral
       _s.set(s3, sy, sz2);
       _m.compose(_p, _q, _s); mesh.setMatrixAt(idx, _m);
       const i = idx * 4;
@@ -634,13 +649,13 @@ export class SpaceGame {
       aa[i] = o.A[0]; aa[i + 1] = o.A[1]; aa[i + 2] = o.A[2]; aa[i + 3] = 1;
       ab[i] = o.B[0]; ab[i + 1] = o.B[1]; ab[i + 2] = o.B[2]; ab[i + 3] = heat;
     };
-    _pm.multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse); _fr.setFromProjectionMatrix(_pm);
+    _pm.multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse); _fr.setFromProjectionMatrix(_pm, ctx.camera.coordinateSystem);
     for (const o of this.bodies) {
       if (o.state === 2) continue;
       let px, pz, s = o.b * ir, sy, sz2, yaw = 0, heat = 0, tilt = true, sx2 = o.b * ir;
       if (o.state === 1) { // spaghettification: along the line to the hole, thinner and longer, spiralling, hotter
         const f = o.f, e = f * f, dist = o.d0 * Math.pow(1 - f, 1.7) * (o.rc / r), ang = o.a0 + 5 * e;
-        px = Math.cos(ang) * dist; pz = Math.sin(ang) * dist; const st = 1 + 5 * e; sy = s / Math.sqrt(st) * (1 - 0.7 * e * f); sx2 = s * st * (1 - 0.5 * f * f); sz2 = sy; yaw = -(ang + Math.PI / 2 * 0); heat = e; tilt = false;
+        px = Math.cos(ang) * dist; pz = Math.sin(ang) * dist; const st = 1 + 5 * e; sy = s / Math.sqrt(st) * (1 - 0.7 * e * f); sx2 = s * st * (1 - 0.5 * f * f); sz2 = sy; yaw = -ang; heat = e; tilt = false;
         s = sx2;
       } else {
         px = (o.x - this.hx) * ir; pz = (o.z - this.hz) * ir;
@@ -649,7 +664,7 @@ export class SpaceGame {
       }
       if (o.pulse) heat = Math.max(heat, o.pulse);
       if (s < 0.008 && o.state === 0) continue;
-      if (o.k === K.prop) { // a Blender prop: its own small instanced mesh, drawn at full capacity (spares collapsed)
+      if (o.k === K.prop) { // a Blender prop: its own small instanced mesh
         const pm = this.props[o.model]; if (!pm || (cnt[o.model] | 0) >= pm.instanceMatrix.count) continue;
         const base = PROPS[o.model] || [0, 0];
         if (o.state === 1) { _q.setFromAxisAngle(_y, yaw); _s.set(sx2, sy, sz2); } else { _e.set(base[0] + 0.25 * Math.sin(o.id), o.heading !== undefined ? -o.heading + base[1] : o.spin * 0.6 + base[1], 0.3 * Math.cos(o.id * 1.3)); _q.setFromEuler(_e); _s.set(s, s, s); if (o.model === 'void_eye') { const ex = this.hx - o.x, ez = this.hz - o.z, el = Math.hypot(ex, ez) || 1; _c.set(0.35 * ex / el, 1, 0.35 * ez / el).normalize(); _q.setFromUnitVectors(_y.set(1, 0, 0), _c); _y.set(0, 1, 0); } } // (the eye looks up at the camera, turned toward you)
@@ -708,14 +723,33 @@ export class SpaceGame {
         _p.set(0, 0, 0); _q.setFromAxisAngle(_y, -(this.jetA ?? Math.PI / 2)); _s.set(len, 1, wid); _m.compose(_p, _q, _s); this.tails.setMatrixAt(nt++, _m);
         aj[i] = 1; aj[i + 1] = Math.min(2, (0.15 + 0.55 * v) * (1 + 2.6 * f)); aj[i + 2] = this.t * (3 + 6 * v); // (gain: 0.7 cruising, about 1.5 after a good gulp, capped at 2 so it never washes out what it crosses)
       }
-      this.tails.userData.aJ.needsUpdate = true;
     }
-    hi.count = nh; lo.count = nl; this.bg.count = nb; this.bg.instanceMatrix.needsUpdate = true; this.hideRest(this.tails, nt, CAPT); this.hideRest(this.rings, nr, CAPR); for (const k in this.props) { const pm = this.props[k]; pm.visible = this.propUse.has(k); if (pm.visible) this.hideRest(pm, cnt[k] | 0, pm.instanceMatrix.count); this.props[k].instanceMatrix.needsUpdate = true; } this.gal.mesh.count = ng; ngl = this.extrasDraw(ctx, ir, ngl); this.glow.mesh.count = ngl; this.glow.mesh.instanceMatrix.needsUpdate = true; this.glow.aC.needsUpdate = true; this.gal.mesh.instanceMatrix.needsUpdate = true; this.gal.aT.needsUpdate = this.gal.aC.needsUpdate = true;  // (tails and rings draw their full capacity, the spare instances collapsed: the WebGPU backend sizes an instance buffer from the first non-zero count it sees)
-    // the two body meshes upload only the instances drawn (of 1,500): full-capacity uploads were ~400 KB a frame and the top
-    // JS entry of this phase in a 4x-throttled profile (bufferSubData)
-    for (const [o, bm, n] of [[hi, this.bmHi, nh], [lo, this.bmLo, nl]]) { upload(o.instanceMatrix, n * 16); for (const a of [bm.aT, bm.aA, bm.aB]) upload(a, n * 4); }
-    for (const o of [this.tails, this.rings]) o.instanceMatrix.needsUpdate = true;
-    this.bmBg.aT.needsUpdate = this.bmBg.aA.needsUpdate = this.bmBg.aB.needsUpdate = true;
+    // Fixed-capacity vertex buffers, variable draw counts. Never submit collapsed
+    // spare models or upload slots that weren't written this frame.
+    for (const [mesh, bm, n] of [[hi, this.bmHi, nh], [lo, this.bmLo, nl], [this.bg, this.bmBg, nb]]) {
+      mesh.count = n;
+      upload(mesh.instanceMatrix, n * 16);
+      for (const a of [bm.aT, bm.aA, bm.aB]) upload(a, n * 4);
+    }
+    this.tails.count = nt;
+    this.rings.count = nr;
+    upload(this.tails.instanceMatrix, nt * 16);
+    upload(this.tails.userData.aJ, nt * 4);
+    upload(this.rings.instanceMatrix, nr * 16);
+    for (const k in this.props) {
+      const pm = this.props[k];
+      pm.count = cnt[k] | 0;
+      pm.visible = pm.count > 0;
+      upload(pm.instanceMatrix, pm.count * 16);
+    }
+    this.gal.mesh.count = ng;
+    upload(this.gal.mesh.instanceMatrix, ng * 16);
+    upload(this.gal.aT, ng * 4);
+    upload(this.gal.aC, ng * 4);
+    ngl = this.extrasDraw(ctx, ir, ngl);
+    this.glow.mesh.count = ngl;
+    upload(this.glow.mesh.instanceMatrix, ngl * 16);
+    upload(this.glow.aC, ngl * 4);
     // dust: stream past the hole
     const P = this.dust.geometry.attributes.position, a = P.array, mx = this.moved || 0;
     if (mx) {
@@ -740,14 +774,6 @@ export class SpaceGame {
     this.halo.scale.setScalar(2.4); this.halo.quaternion.copy(ctx.camera.quaternion); this.halo.material.userData.U.uA.value = 0.5;
   }
 
-  /** Collapse instances n..cap-1 to a zero-size matrix (they are drawn but cover nothing). */
-  hideRest(mesh, n, cap) {
-    const a = mesh.instanceMatrix.array;
-    for (let i = n; i < cap; i++) a.fill(0, i * 16, i * 16 + 16);
-    mesh.count = cap;
-  }
-
-  /** Lens, shadow and accretion disk: the finale's black hole, as the player's avatar (src/blackhole.js, post.js). */
   lens(ctx) {
     const { camera, post } = ctx, L = post.lens, off = qs.has('nolens');
     _c.set(0, 0, 0).project(camera);
