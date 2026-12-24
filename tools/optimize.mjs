@@ -4,7 +4,7 @@ import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { dedup, prune, weld, meshopt, simplify } from '@gltf-transform/functions';
 import { MeshoptEncoder, MeshoptDecoder, MeshoptSimplifier } from 'meshoptimizer';
-import { readdirSync, mkdirSync, writeFileSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, writeFileSync, statSync } from 'node:fs';
 
 await MeshoptEncoder.ready;
 await MeshoptSimplifier.ready;
@@ -15,9 +15,12 @@ mkdirSync('public/models/lod', { recursive: true });
 mkdirSync('public/models/lod2', { recursive: true });
 const countTris = (doc) => doc.getRoot().listMeshes().flatMap((m) => m.listPrimitives())
   .reduce((n, p) => n + (p.getIndices()?.getCount() ?? 0) / 3, 0);
+const selected = new Set(process.argv.slice(2));
+const partial = selected.size > 0;
 const manifest = {};
 for (const f of readdirSync('assets-raw').filter((f) => f.endsWith('.glb')).sort()) {
   const name = f.slice(0, -4);
+  if (partial && !selected.delete(name)) continue;
   const doc = await io.read(`assets-raw/${f}`);
   await doc.transform(dedup(), weld(), prune({ keepLeaves: true }));
   // LOD1 (~25%) for mid distance, LOD2 (~8%) for far / zoomed-out views (ART.md budgets).
@@ -41,8 +44,13 @@ for (const f of readdirSync('assets-raw').filter((f) => f.endsWith('.glb')).sort
   manifest[name] = { ...node.getExtras(), tris, lodTris, lod2Tris, bytes: statSync(out).size, clips: root.listAnimations().map((a) => a.getName()) };
 }
 // Pack assets (extras.pack) live in their own manifest so the base game never downloads them up front.
-const base = {}, packs = {};
-for (const [n, m] of Object.entries(manifest)) (m.pack ? packs : base)[n] = m;
+if (selected.size) throw new Error('Unknown models ' + [...selected].join(', '));
+const existing = (file) => partial ? JSON.parse(readFileSync('public/models/' + file, 'utf8')) : {};
+const base = existing('index.json'), packs = existing('packs.json');
+for (const [n, m] of Object.entries(manifest)) {
+  delete (m.pack ? base : packs)[n];
+  (m.pack ? packs : base)[n] = m;
+}
 writeFileSync('public/models/index.json', JSON.stringify(base, null, 1));
 writeFileSync('public/models/packs.json', JSON.stringify(packs, null, 1));
 console.table(manifest);

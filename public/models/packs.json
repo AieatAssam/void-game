@@ -386,10 +386,10 @@
   "mass": 112.546,
   "kind": "prop",
   "height": 6.3,
-  "tris": 12300,
-  "lodTris": 3074,
-  "lod2Tris": 1724,
-  "bytes": 101324,
+  "tris": 8192,
+  "lodTris": 3248,
+  "lod2Tris": 3134,
+  "bytes": 90808,
   "clips": []
  },
  "cracker": {

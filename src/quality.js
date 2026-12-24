@@ -2,7 +2,7 @@
 //   low:    phones, ?low. DPR 1, no AO / bloom / grain, FXAA, 1K shadows, single-projection scans, sparse grass
 //   software: SwiftShader or ?q=software. Lower DPR/pixel budget, no realtime shadows or grass
 //   medium: integrated GPUs and the WebGL2 fallback. DPR 1, cheap AO, no bloom / grain, FXAA, 1K shadows, single-projection scans
-//   high:   a discrete GPU. DPR climbs toward 2 while frames hold, 2K shadows, full scans, grass receives shadows
+//   high:   a discrete GPU. DPR climbs toward 1.5 (2 with ?q=high) while frames hold, 2K shadows, full scans, grass receives shadows
 //   safari: its own measured 60 fps settings
 // Override with ?q=software|low|medium|high. `software` also applies automatically to SwiftShader-class renderers.
 const q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('q') : null;
@@ -53,7 +53,7 @@ const TIERS = {
   low: { dpr: 1, ao: false, aoRes: 0.25, aoSamples: 4, bloom: false, aa: 'fxaa', shadow: 1024, grass: 0.18, grassFar: false, grassShadow: false, surface: 'lite', terrainStep: 3, trees: 0.55, grain: false, shadowEvery: 2, minCasterTier: 1 },
   medium: { dpr: 1, ao: true, aoRes: 0.25, aoSamples: 6, bloom: false, aa: 'fxaa', shadow: 1024, grass: 0.5, grassFar: false, grassShadow: false, surface: 'lite', terrainStep: 2, trees: 0.7, grain: false, shadowEvery: 2, minCasterTier: 1 },
   safari: { shadowEvery: 3, minCasterTier: 1.5, dpr: 1, ao: true, aoRes: 0.35, aoSamples: 6, bloom: true, aa: 'smaa', shadow: 2048, grass: 0.7, grassFar: false, surface: 'full', terrainStep: 2, trees: 0.8, grain: true },
-  high: { dpr: 2, ao: true, aoRes: 0.35, aoSamples: 8, bloom: true, aa: 'smaa', shadow: 2048, grass: 1, grassFar: true, surface: 'full', terrainStep: 2, trees: 1, grain: true },
+  high: { shadowEvery: 2, dpr: 2, ao: true, aoRes: 0.35, aoSamples: 8, bloom: true, aa: 'smaa', shadow: 2048, grass: 1, grassFar: true, surface: 'full', terrainStep: 2, trees: 1, grain: true },
 };
 
 export const Q = { tier: TIER, software: q === 'software' || SOFTWARE, shadowEvery: 1, minCasterTier: 0, grassShadow: true, ...TIERS[TIER] };
@@ -64,12 +64,18 @@ if (Q.software) Object.assign(Q, {
 });
 // Phones start at 1x (look.js) and may climb to 1.5x while frames hold 60: on a 2.6x screen 1x is soft, and the
 // governor below steps back down (and remembers) as soon as the extra pixels cost frames.
+// On Retina displays reserve native 2x supersampling for explicit high.
+// At 1.5x we shade 44% fewer pixels, while keeping full materials and SMAA.
+if (TIER === 'high' && q !== 'high') Q.dpr = 1.5;
 if (mobile && !Q.software) Q.dpr = Math.max(Q.dpr, 1.5);
 // Per-phase pixel-ratio ceilings. The planet (Phase 3) is one full-screen fragment shader (13 draws, so the GPU time is
 // all per pixel: noise octaves, the atmosphere scatter, the threat rings), about 10x the town's cost per pixel on
 // SwiftShader. On a phone it stays at 1x however fast the frames are; the governor can still go lower.
 Q.mobile = mobile;
 Q.phaseDpr = mobile || Q.software ? { 3: 1 } : {};
+// At village scale the terrain and post passes dominate even after tree culling.
+// Limit supersampling only in automatic mode. Explicit high keeps its full range.
+if (TIER === 'high' && !mobile && !Q.software && q !== 'high') Q.phaseDpr[2] = 1.25;
 const why = q === 'software' ? 'software profile' : mobile ? 'mobile' : SOFTWARE ? 'software renderer' : INTEGRATED ? 'integrated GPU' : NO_WEBGPU ? 'no WebGPU' : forceGL && !q ? 'WebGL fallback' : SAFARI ? 'Safari' : '';
 console.info(`quality: ${TIER}${why ? ` (${why})` : ''}${GPU ? ` [${GPU.slice(0, 80)}]` : ''}`);
 

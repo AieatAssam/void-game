@@ -22,12 +22,12 @@ def wheel(name, r, w, x, y, z=None, tire='ink', hub='chrome', detail=True):
     return out
 
 
-def wheels(L, W, r, w, xs=None, tire='ink', hub='chrome'):
+def wheels(L, W, r, w, xs=None, tire='ink', hub='chrome', detail=True):
     xs = xs or (L * 0.32, -L * 0.32)
     out = []
     for i, x in enumerate(xs):
         for s in (-1, 1):
-            out += wheel(f'w{i}{s}', r, w, x, s * (W / 2 - w * 0.35), tire=tire, hub=hub)
+            out += wheel(f'w{i}{s}', r, w, x, s * (W / 2 - w * 0.35), tire=tire, hub=hub, detail=detail)
     return out
 
 
@@ -47,7 +47,7 @@ def car_top(H=0.62, ch=0.6, r=0.42):
     return r * 0.7 + H + ch
 
 
-def car(L, W, body, roof=None, glass='gloss_black', cabin=0.52, cabin_x=-0.15, H=0.62, ch=0.6, r=0.42):
+def car(L, W, body, roof=None, glass='glass', cabin=0.52, cabin_x=-0.15, H=0.62, ch=0.6, r=0.42):
     """AAA toy car: bevelled body with shoulder crease, sloped cabin shell, tinted glass panes with pillars,
     chrome bezels, LED DRLs, taillight clusters, five-spoke rims, mirrors, exhaust. Returns parts."""
     z0 = r * 0.7
@@ -70,21 +70,30 @@ def car(L, W, body, roof=None, glass='gloss_black', cabin=0.52, cabin_x=-0.15, H
          cyl('antenna', 0.008, 0.45, loc=(xr + 0.2, wt - 0.1, zt - 0.02), color='ink', seg=6, bev=0)]
     for i in range(4):
         p.append(box(f'slot{i}', (0.07, W * 0.38, 0.025), loc=(L / 2 + 0.02, 0, z0 + H * 0.38 + i * 0.07), color='ink', bev=0, seg=1))
-    # glass: windshield + rear window follow the rake, sides are split by the B-pillar
-    for name, (xa, za, xb, zbb, w_) in {'wind': (xf - 0.03, zb + 0.06, xf - rake_f + 0.04, zt - 0.05, wt * 0.9),
-                                        'rear': (xr + 0.03, zb + 0.06, xr + rake_r - 0.03, zt - 0.05, wt * 0.9)}.items():
-        side = 1 if name == 'wind' else -1
-        p.append(mesh(name, [(xa + side * 0.012, -w_, za), (xa + side * 0.012, w_, za), (xb + side * 0.012, w_, zbb), (xb + side * 0.012, -w_, zbb)],
-                      [(0, 1, 2, 3)], glass))
+    # A single open quad has no volume for Blender's normal recalculation.
+    # Every pane slopes inward at the top, so its exterior normal points up.
+    def pane(name, verts):
+        ob = mesh(name, verts, [(0, 1, 2, 3)], glass)
+        if ob.data.polygons[0].normal.z < 0:
+            ob.data.flip_normals()
+        return ob
+
+    # Interpolate each pane on the tapered cabin, with a small outward
+    # offset. The old vertical side panes disappeared into the shell at the top.
+    for name, x, rake, side in [('wind', xf, -rake_f, 1), ('rear', xr, rake_r, -1)]:
+        verts = []
+        for t, sign in [(0.1, -1), (0.1, 1), (0.9, 1), (0.9, -1)]:
+            verts.append((x + rake * t + side * 0.014, sign * (wb + (wt - wb) * t - 0.085), zb + (zt - zb) * t))
+        p.append(pane(name, verts))
     xm = (xf + xr) / 2 - 0.05
     for sgn in (-1, 1):
-        y = sgn * (wb + 0.004)
-        yt = sgn * (wt + 0.004)
-        for (xa, xb) in ((xr + 0.12, xm - 0.05), (xm + 0.05, xf - 0.12)):
-            ta = xa + (rake_r if xa < xm else 0) * 0.75 * (1 if xa < xm else 0)
-            tb = xb - (rake_f * 0.75 if xb > xm else 0)
-            p.append(mesh(f'side{sgn}{xa:.2f}', [(xa, y, zb + 0.08), (xb, y, zb + 0.08), (tb, yt, zt - 0.08), (max(ta, xr + rake_r * 0.8), yt, zt - 0.08)],
-                          [(0, 1, 2, 3)], glass))
+        for front in (False, True):
+            verts = []
+            for t, right in [(0.12, False), (0.12, True), (0.87, True), (0.87, False)]:
+                left, end = (xm + 0.04, xf - rake_f * t - 0.09) if front else (xr + rake_r * t + 0.09, xm - 0.04)
+                verts.append((end if right else left, sgn * (wb + (wt - wb) * t + 0.014), zb + (zt - zb) * t))
+            p.append(pane(f'side{sgn}{front}', verts))
+        p.append(box('beltline', (xf - xr, 0.035, 0.035), loc=((xf + xr) / 2, sgn * wb, zb + 0.05), color='chrome', bev=0))
         # mirrors, door handles, lights
         p += [box(f'mstalk{sgn}', (0.06, 0.14, 0.04), loc=(xf - 0.12, sgn * (W / 2 + 0.05), z0 + H + 0.04), color='ink', bev=0.01, seg=1),
               box(f'mirror{sgn}', (0.14, 0.12, 0.1), loc=(xf - 0.12, sgn * (W / 2 + 0.13), z0 + H + 0.1), color=body, bev=0.03),
@@ -104,7 +113,7 @@ def car(L, W, body, roof=None, glass='gloss_black', cabin=0.52, cabin_x=-0.15, H
     for sx in (1, -1):
         p.append(box(f'plate{sx}', (0.03, 0.44, 0.14), loc=(sx * (L / 2 + 0.12), 0, z0 + 0.14), color='white', bev=0.01))
         p.append(box(f'platetxt{sx}', (0.035, 0.3, 0.04), loc=(sx * (L / 2 + 0.125), 0, z0 + 0.14), color='navy', bev=0, seg=1))
-    return p + wheels(L, W, r, 0.34)
+    return p + wheels(L, W, r, 0.34, detail=False)
 
 
 def window_grid(cx, cy, z0, w, h, cols, rows, gap_x, gap_z, face, color='glow', frame='white', depth=0.12):

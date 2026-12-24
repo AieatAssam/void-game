@@ -6,6 +6,7 @@ import * as THREE from 'three/webgpu';
 import { PlanetWorld } from './planet.js';
 import { P3, TIERS, T3, portraitK, slowBeat, growthK } from './phase3.js';
 import { steerAxis } from './phase2.js';
+import { slideAlongContour } from './motion.js';
 import { debugMethods } from './planetdebug.js';
 import { R } from './planetgen.js';
 import { sunDir } from './look.js';
@@ -293,15 +294,17 @@ export class PlanetGame {
     const mult = here.e < D ? 1.1 : 1; // lowlands can speed you up; sea, ridges, wounds and hits never slow steering travel
     const speed = P3.speed(r) * mult * (state.frenzy > 0 ? 1.3 : 1) * (state.mods?.speed ?? 1) * (ctx.speedK?.() ?? 1);
     const kick = state.kick || (state.kick = { x: 0, z: 0 });
-    let dx = (hole.sx * speed + kick.x * r / 60) * moveDt, dz = (hole.sz * speed + kick.z * r / 60) * moveDt;
-    kick.x *= Math.max(0, 1 - moveDt * 5); kick.z *= Math.max(0, 1 - moveDt * 5);
-    // walls: a column taller than 2 r can't be bitten: slide along it (x only, then z only, else stop)
-    const wallAt = (x, z) => { const q = W.eff(x, z); q.e *= Ek; return q.e > P3.wallK * D && q.e > here.e ? q.e : 0; }; // (never trapped: downhill is always open)
-    let w = dx || dz ? wallAt(dx, dz) : 0;
-    if (w) {
+    // Integrate recoil over the interval, including its exponential decay.
+    const decay = Math.exp(-5 * moveDt), impulse = r * (1 - decay) / 300;
+    let dx = hole.sx * speed * moveDt + kick.x * impulse;
+    let dz = hole.sz * speed * moveDt + kick.z * impulse;
+    kick.x *= decay; kick.z *= decay;
+    const height = (x, z) => W.eff(x, z).e * Ek;
+    const limit = Math.max(P3.wallK * D, here.e); // downhill is always open
+    const w = dx || dz ? height(dx, dz) : 0;
+    if (w > limit) {
       if (state.time > (state.wallHint || 0)) { state.wallHint = state.time + 6; ctx.hint(`Too tall — grow to ${KM(w / Ek / (P3.wallK * 0.03))}`); }
-      const wx = dx ? wallAt(dx, 0) : 0, wz = dz ? wallAt(0, dz) : 0;
-      if (!wx) dz = 0; else if (!wz) dx = 0; else { dx = 0; dz = 0; }
+      [dx, dz] = slideAlongContour(dx, dz, height, limit);
       state.walls = (state.walls || 0) + 1;
     }
     const moved = Math.hypot(dx, dz);

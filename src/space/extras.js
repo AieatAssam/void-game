@@ -98,7 +98,7 @@ export const extraMethods = {
           if (!o.state) {
             o.state = 2; this.live--;
             this.sflare = { x: o.x, z: o.z, t: 2.2, hit: false, w: 2.2 * r, Rmax: 12 * r, name: '' };
-            this.bodies.push(looseProp(tier, 'neutron_star', Math.max(0.2 * r, o.b * 0.25), o.x, o.z)); this.live++; this.propUse.add('neutron_star');
+            this.bodies.push(looseProp(tier, 'neutron_star', Math.max(0.2 * r, o.b * 0.25), o.x, o.z)); this.live++;
             ctx.card('SUPERNOVA', 'EAT WHAT IT LEFT'); ctx.sfx.space.flareHit(); st.shake = Math.max(st.shake || 0, 0.5); this.flare = 2;
           }
         }

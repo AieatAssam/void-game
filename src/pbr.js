@@ -271,8 +271,40 @@ export const waterGrad = (pw, base = null) => {
   return gX.mul(slopes.x).add(gZ.mul(slopes.y));
 };
 
-/** Low-frequency world-space variation to break up texture repetition (value ~0.5, soft). */
-export const macro = (pw, freq = 0.035) => mx_noise_float(vec3(pw.x.mul(freq), 0.37, pw.z.mul(freq))).mul(0.5).add(0.5);
+// Terrain uses this field repeatedly per pixel. Bake a seamless gradient
+// field once, with wrapped lattice indices so the mip chain also tiles cleanly.
+function meadowNoise() {
+  const cells = 64, size = 256, pixels = new Uint8Array(size * size);
+  const gx = new Float32Array(cells ** 2), gy = new Float32Array(cells ** 2);
+  let seed = 257;
+  for (let i = 0; i < gx.length; i++) {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    const angle = seed * (2 * Math.PI / 4294967296);
+    gx[i] = Math.cos(angle);
+    gy[i] = Math.sin(angle);
+  }
+  const slope = (x, y, u, v) => {
+    const i = (y % cells) * cells + x % cells;
+    return gx[i] * u + gy[i] * v;
+  };
+  for (let i = 0; i < pixels.length; i++) {
+    const px = (i % size + 0.5) * cells / size, py = (Math.floor(i / size) + 0.5) * cells / size;
+    const x = Math.floor(px), y = Math.floor(py), u = px - x, v = py - y;
+    const a = u * u * (3 - 2 * u), b = v * v * (3 - 2 * v);
+    const top = slope(x, y, u, v) * (1 - a) + slope(x + 1, y, u - 1, v) * a;
+    const bottom = slope(x, y + 1, u, v - 1) * (1 - a) + slope(x + 1, y + 1, u - 1, v - 1) * a;
+    pixels[i] = Math.round(127.5 + 155 * (top * (1 - b) + bottom * b));
+  }
+  const map = new THREE.DataTexture(pixels, size, size, THREE.RedFormat);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.generateMipmaps = true;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.magFilter = THREE.LinearFilter;
+  map.needsUpdate = true;
+  return map;
+}
+const meadow = meadowNoise();
+export const macro = (pw, freq = 0.035) => texture(meadow, pw.xz.mul(freq / 64)).r;
 
 
 /** View-space surface gradient for a tangent-space normal sample on real UVs (no tangents needed). */

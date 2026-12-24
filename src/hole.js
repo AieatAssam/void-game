@@ -87,7 +87,7 @@ function voidMaterial(skin) {
  *  into the well. All motion is in the vertex shader (no CPU per chip); `uN` caps how many draw (the governor's low spec halves it). */
 const CHIPS = 48;
 function debrisMesh() {
-  const base = new THREE.IcosahedronGeometry(1, 0).toNonIndexed(), bp = base.attributes.position.array, nv = bp.length / 3;
+  const base = new THREE.IcosahedronGeometry(1, 0), bp = base.attributes.position.array, nv = bp.length / 3;
   const pos = new Float32Array(CHIPS * bp.length), id = new Float32Array(CHIPS * nv);
   for (let c = 0; c < CHIPS; c++) { pos.set(bp, c * bp.length); id.fill(c, c * nv, (c + 1) * nv); }
   base.dispose();

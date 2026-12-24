@@ -1,6 +1,6 @@
 // Post pipeline (WebGPU, TSL), built for the quality tier (src/quality.js):
 // scene pass -> half-res GTAO (edge-aware denoised) -> bloom on exposed HDR -> white balance + saturation ->
-// ACES filmic -> S-curve -> anti-aliasing -> vignette, faint lens fringe, film grain.
+// ACES filmic -> S-curve -> anti-aliasing -> vignette, film grain.
 // If the frame rate can't keep up it rebuilds itself lighter: AO off, then bloom off, then lower resolution.
 import * as THREE from 'three/webgpu';
 import {
@@ -46,7 +46,7 @@ const _sp = new THREE.Vector3();
  */
 function nested(r, fn, depth = 1) {
   const rc = r._renderContexts, get = rc.get;
-  rc.get = function (t, m) { return get.call(this, t, m, depth); };
+  rc.get = function (t, m, d, ...rest) { return get.call(this, t, m, depth, ...rest); };
   try { return fn(); } finally { rc.get = get; }
 }
 
@@ -76,6 +76,7 @@ export class Post {
     this.fxu = uniform(new THREE.Vector4(0, 0, 0, 0)); // a blast (threat.js): white-out (added in HDR, so bloom bursts), warm grade, bloom boost
     this.grainK = uniform(1); // runtime quality trim; the shader graph stays fixed during play
     this.bloomScale = uniform(1);
+    this.bloomRes = 0.5;
     this.shaftScale = 1;
     this.lens = lensUniforms(); // the finale's black hole (src/blackhole.js): the lens bends the picture, a thin accretion disk is drawn over it; A.w = 0 costs nothing
     this.aoShare = uniform(1); // AO's share of the picture (suspendAO: 0 on a planet, with no rebuild of the pipeline)
@@ -170,10 +171,8 @@ export class Post {
       const uv = lens.uv.add(hd.div(hr).div(vec2(asp, 1)).mul(ring).mul(0.02)).sub(hv.mul(imp.mul(exp(age.mul(-5))).mul(0.03)));
       const c0 = uv.sub(0.5);
       const r2 = dot(c0, c0);
-      let c;
-      const caP = hv.mul(imp.mul(0.008)).add(c0.mul(r2).mul(grain ? this.grainK.mul(0.012) : 0));
-      if (grain) c = vec3(aa.sample(uv.sub(caP)).r, aa.sample(uv).g, aa.sample(uv.add(caP)).b); // faint chromatic fringe toward the corners, and the hit's split
-      else c = aa.sample(uv).rgb;
+      // One filtered fetch keeps edges crisp. Hit distortion is already in uv.
+      let c = aa.sample(uv).rgb;
       c = c.mul(float(1).sub(lens.over.w)).add(lens.over.xyz);
       const vig = smoothstep(0.06, 0.5, r2), red = imp.mul(0.8).add(wound.mul(heart.mul(0.4).add(0.25)).mul(0.8));
       c = mix(c, vec3(luminance(c)), clamp(imp.mul(0.3).add(wound.mul(0.22)), 0, 0.6)); // drained
@@ -181,14 +180,18 @@ export class Post {
       c = c.mul(clamp(float(1).sub(r2.mul(0.95)), 0, 1).pow(0.9)); // vignette
       if (grain) {
         const seed = fract(sin(dot(uv.mul(vec2(1920, 1080)).add(fract(time.mul(13.7)).mul(97)), vec2(12.9898, 78.233))).mul(43758.5453));
-        c = c.add(seed.sub(0.5).mul(this.grainK.mul(0.018)).mul(float(1).sub(luminance(c)).mul(0.7).add(0.3)));
+        c = c.add(seed.sub(0.5).mul(this.grainK.mul(0.009)).mul(float(1).sub(luminance(c)).mul(0.7).add(0.3)));
       }
       return vec4(max(c, vec3(0)), 1);
     });
     this.pipeline.needsUpdate = true;
   }
 
-  setSize() {}
+  setSize() {
+    if (!this.scenePass) return;
+    const canvas = this.renderer.domElement;
+    this.scenePass.setSize(canvas.width, canvas.height);
+  }
 
   /** Switch AO off / on without rebuilding the pipeline (a rebuild is a ~1 s freeze while its shaders compile): its share goes to 0 and its buffers shrink to nothing. The planet (Phase 3) has no use for it. */
   suspendAO(off) {
@@ -211,6 +214,7 @@ export class Post {
    */
   async precompile(root = null, timeout = 8000, around = null) {
     const r = this.renderer, sp = this.scenePass, scene = this.scene, cam = this.camera;
+    this.setSize();
     const withPass = (fn) => { // (collect synchronously in the scene pass's context, then put the renderer back)
       if (!sp) return fn();
       const rt = r.getRenderTarget(), mrt = r.getMRT();
@@ -327,7 +331,7 @@ export class Post {
       if (!sh) { this.shaftK.value = 0; if (this.rayRtts) for (const t of this.rayRtts) t.autoUpdate = false; }
     }
     o.aoRes = on.has('aoBloomRes') ? top.aoRes * 0.7 : top.aoRes; // (render() applies it)
-    this.bloomPass?.setResolutionScale(on.has('aoBloomRes') ? 0.25 : 0.5);
+    this.bloomRes = on.has('aoBloomRes') ? 0.25 : 0.5;
     this.lowSpec = Q.software || on.has('lowSpec');
     this.aoLive = top.ao && !on.has('ao');
     this.suspendAO(this.aoSuspended);
@@ -354,9 +358,16 @@ export class Post {
   }
 
   render(grade) {
+    // r187 async warm-up can leave the scene pass bound. Sampling that same target
+    // in the composite leaves the canvas untouched. Preserve explicit capture targets.
+    if (this.scenePass && this.renderer.getRenderTarget() === this.scenePass.renderTarget) this.renderer.setRenderTarget(null);
     if (!this.enabled) { this.renderer.render(this.scene, this.camera); return; }
     this.grade.value.fromArray(grade);
-    if (this.bloomPass) this.bloomPass.strength.value = (0.24 + this.fxu.value.z) * this.bloomScale.value;
+    if (this.bloomPass) {
+      // Keep the blur footprint stable in CSS pixels as render scale climbs.
+      this.bloomPass.setResolutionScale(this.bloomRes / Math.max(1, this.renderer.getPixelRatio()));
+      this.bloomPass.strength.value = (0.24 + this.fxu.value.z) * this.bloomScale.value;
+    }
     // AO resolution is held at opts.aoRes of a CSS pixel: above 1x the extra device pixels add no AO detail (it is soft and
     // denoised) but its cost grows with them, and retina screens are where the GPU is slowest
     if (this.aoPass) {
@@ -373,7 +384,7 @@ export class Post {
     }
     if (this.passDepth === undefined && this.scenePass) { // (learn the call depth the scene pass renders at: nested() compiles at that depth, so the compile hits)
       const rc = this.renderer._renderContexts, get = rc.get, self = this;
-      rc.get = function (t, m, d) { if (t === self.scenePass.renderTarget) self.passDepth = d; return get.call(this, t, m, d); };
+      rc.get = function (t, m, d, ...rest) { if (t === self.scenePass.renderTarget) self.passDepth = d; return get.call(this, t, m, d, ...rest); };
       try { this.pipeline.render(); } finally { rc.get = get; }
     } else this.pipeline.render();
   }

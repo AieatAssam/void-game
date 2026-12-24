@@ -81,6 +81,12 @@ def sat_comm():
     m.cyl(0.55, 0.05, 0.3, (0, 0.0, -0.8), GREY, rot=(math.pi, 0, 0)); m.cyl(0.04, 0.04, 0.7, (0.15, 0, 0.9), GREY)
     m.cyl(0.6, 0.6, 0.06, (0, 0.62, 0.5), WHITE, rot=(math.pi / 2, 0, 0)); m.cyl(0.03, 0.03, 0.5, (0, 0.5, 0.5), GREY, rot=(math.pi / 2, 0, 0))
     m.sphere(0.05, (0.15, 0, 1.25), hexc(0xff4a3a, 0.9), seg=8)
+    # Split photovoltaic cells, insulated service bus and a warm tracking beacon.
+    for side in (-1, 1):
+        m.box((2.38, 0.056, 0.036), (side * 1.9, 0, 0), DARK)
+        m.box((0.12, 0.11, 0.89), (side * 0.72, 0, 0), GOLD)
+    m.box((0.84, 0.07, 0.65), (0, 0.46, -0.15), DARK)
+    m.box((0.56, 0.08, 0.1), (0, 0.5, -0.26), hexc(0xffaa42, 0.88))
     return m.finish('sat_comm')
 
 
@@ -89,12 +95,17 @@ def station():
     m.box((6.0, 0.18, 0.18), color=FRAME)
     for x, l in ((-1.4, 1.5), (0.4, 2.0), (1.9, 1.3)): m.cyl(0.42, 0.42, l, (x, 0, 0), WHITE, rot=(0, math.pi / 2, 0), seg=16)
     m.cyl(0.3, 0.3, 1.2, (0.4, 0.8, 0), WHITE, rot=(math.pi / 2, 0, 0), seg=12)
-    for x in (-2.7, -2.3, 2.3, 2.7):
+    for x in (-2.85, -2.16, 2.16, 2.85):
         for s in (-1, 1):
             m.box((0.6, 0.03, 1.8), (x, 0, s * 1.15), PANEL); m.box((0.62, 0.04, 0.04), (x, 0, s * 1.15), FRAME)
         m.box((0.06, 0.06, 2.4), (x, 0, 0), FRAME)
     m.box((1.4, 0.05, 0.9), (-0.2, -0.55, 0.9), hexc(0xd9d9d9), rot=(0, 0, 0))
     m.cyl(0.2, 0.2, 0.5, (3.0, 0, 0), GOLD, rot=(0, math.pi / 2, 0), seg=10); m.sphere(0.06, (-3.0, 0, 0), hexc(0x66aaff, 1), seg=8)
+    # Thermal collars, docking lights and a supported radiator panel.
+    for x in (-1.98, -0.71, -0.51, 1.26, 1.48):
+        m.cyl(0.44, 0.44, 0.09, (x, 0, 0), GOLD, rot=(0, math.pi / 2, 0), seg=12)
+    m.box((0.13, 0.55, 1.05), (0, -0.3, 0.5), FRAME)
+    m.cyl(0.31, 0.25, 0.16, (0.4, 1.45, 0), hexc(0x57ddff, 0.85), rot=(math.pi / 2, 0, 0), seg=12)
     return m.finish('station')
 
 
@@ -446,11 +457,13 @@ try:
     if win: win.scene = scn
     out = []
     for fn in MODELS:
+        if globals().get('ONLY') and fn.__name__ not in ONLY:
+            continue
         me = fn(); ob = bpy.data.objects.new(me.name, me); scn.collection.objects.link(ob)
         for o in scn.objects: o.select_set(False)
         ob.select_set(True)
         path = os.path.join(OUT, me.name + '.glb')
-        kw = dict(filepath=path, export_format='GLB', use_selection=True, export_apply=True, export_yup=True, export_materials='NONE')
+        kw = dict(filepath=path, export_format='GLB', use_selection=True, use_active_scene=True, export_apply=True, export_yup=True, export_materials='NONE')
         try: bpy.ops.export_scene.gltf(export_vertex_color='ACTIVE', **kw)
         except TypeError: bpy.ops.export_scene.gltf(**kw)
         out.append((me.name, len(me.polygons), os.path.getsize(path)))
