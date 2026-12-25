@@ -40,6 +40,30 @@ slow frames; grass costs little. The "Multiple instances of Three.js" warning is
 the production build loads one copy. The overlay's GPU ms is not trustworthy on this setup (it reads 30–90 ms while
 holding 60 fps): judge GPU headroom by fps with features toggled (`?noao`, `?noshafts`, `?q=`).
 
+## Lighter shaders (December 2026)
+
+The game is limited mostly by work per pixel, so this pass removed work that never showed. Texture reads per pixel, counted
+in the generated WGSL on the high tier:
+
+| Surface | Before | After | How |
+|---|---|---|---|
+| Open meadow (region) | 39 | 17 | Land is split by what it can show (`landKind` in `terrain.js`): triangles whose rock, soil and shore weights are zero draw a shader without those layers. |
+| Fields and woods (region) | 39 | 27 | Same split, without the rock and snow layers. Mountains and coast keep all 39. |
+| Town ground | 25 + up to 10 parallax steps | 21 | Parallax occlusion removed: no visible difference from the game camera. |
+| Plain props and buildings | 21 | 15 | One projection along the surface instead of three (`?off=dom` brings three back). Clearcoat and sheen only on vehicles and fabric. |
+| Terrain in the shadow map | 24 | 0 | Depth-only stand-ins; it used to run the whole colour graph per shadow texel. |
+| Grass | blades | 1 read | `turfMap` in `pbr.js`, near the camera only. 15% fewer triangles in a suburb view on medium (356k to 302k). |
+
+Draw calls stay level in town (114 to 116) and rise in the region (77 to 87 in open meadow, 116 to 129 at the capital)
+because the land is split. The planet and space shaders are unchanged.
+
+Frame times were taken at 3840 x 2160 as interleaved before/after batches on a Mac that was busy with other work: 31.2 to 29.6 ms
+in a suburb, 31.5 to 29.3 ms in open country. The noise was about 3 ms, so read those as "a little faster", not as a measurement.
+What is left is spread out: no single feature stood out above the noise.
+
+Laptop graphics that used to start on the high tier now start on medium: Intel Arc built into Core Ultra, "Intel Graphics", Radeon Vega and
+600M/700M/800M, GeForce MX and GT. `?q=` still overrides.
+
 ## Phase 2 (the region)
 
 The region is 3 km of land with ten settlements, ~500 buildings and 34k trees, hedges and rocks, seen from up to ~700 m.

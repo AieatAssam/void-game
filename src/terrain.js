@@ -797,7 +797,7 @@ function terrainMaterial(waterLevel, holeField = null, kind = 2, turf = false) {
   const tintOf = (P, t) => ({ c: P.c.mul(t), n: P.n, r: P.r });
   // (the kinds that can't show a layer never sample it)
   const F = lite || meadowOnly ? tintOf(G, vec3(0.9, 0.75, 0.6)) : planar(pw, L.forest, 0.22);
-  const D = lite || meadowOnly ? tintOf(G, vec3(1.25, 0.85, 0.55)) : planar(pw, L.dirt, 0.3);
+  const D = lite || meadowOnly ? tintOf(G, vec3(0.41, 0.47, 0.51)) : planar(pw, L.dirt, 0.3);
   const S = lite || meadowOnly ? tintOf(G, vec3(1.5, 1.3, 1.0)) : planar(pw, L.shore, 0.25);
   const R = rocky ? triplanar(pw, nW, int(L.rock), float(0.09)) : null;
   const cropId = sp.y.mul(4).sub(1).round();

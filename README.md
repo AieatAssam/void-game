@@ -15,7 +15,7 @@ island-scale second phase are this project's own spin on it.
 |---|---|
 | ![Rival holes: Bubblegum and Rusty compete for the same suburb](docs/screens/rivals.jpg) | ![Neon Nights: arcade, karaoke bar, noodle stalls and searchlights](docs/screens/neon-night.jpg) |
 | ![Seaside: beach umbrellas, lifeguard tower, the pier and the tide line](docs/screens/seaside.jpg) | ![Dusk: late game, the hole swallowing a whole plaza](docs/screens/late-game-dusk.jpg) |
-| ![Morning: suburban blocks, police closing in](docs/screens/heat-morning.jpg) | ![Noon: a small hole among giant toy trees](docs/screens/suburbs-noon.jpg) |
+| ![Morning: suburban blocks, police closing in](docs/screens/heat-morning.jpg) | ![Noon: a small hole opens in a front garden](docs/screens/suburbs-noon.jpg) |
 | ![Fun Fair at golden hour: the hole opens under the ferris wheel](docs/screens/fairground-golden.jpg) | ![Fun Fair at night: festoons, lit rides and the whirlpool](docs/screens/fairground-night.jpg) |
 | ![City event: the parade — cake floats and drummer blocks](docs/screens/parade.jpg) | ![Airport City: the airliner, the largest meal in the game](docs/screens/airport.jpg) |
 | ![Railway Town: the station platform and level crossings](docs/screens/railway-station.jpg) | ![Breakout: the hole escapes into the countryside and the capital's blocks crumble](docs/screens/phase2-crumble.jpg) |
