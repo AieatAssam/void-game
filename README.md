@@ -9,13 +9,13 @@ island-scale second phase are this project's own spin on it.
 
 **▶ Play in your browser:** https://aieatassam.github.io/void-game/
 
-![Golden hour: a taxi wedges into the hole at a plaza crossing](docs/screens/gameplay-golden.jpg)
+![Golden hour: the hole opens at a suburban crossing and the street swirls in](docs/screens/gameplay-golden.jpg)
 
 | | |
 |---|---|
 | ![Rival holes: Bubblegum and Rusty compete for the same suburb](docs/screens/rivals.jpg) | ![Neon Nights: arcade, karaoke bar, noodle stalls and searchlights](docs/screens/neon-night.jpg) |
-| ![Seaside: beach umbrellas, lifeguard tower, the pier and the tide line](docs/screens/seaside.jpg) | ![Dusk: late game, the hole swallowing a whole plaza](docs/screens/late-game-dusk.jpg) |
-| ![Morning: suburban blocks, police closing in](docs/screens/heat-morning.jpg) | ![Noon: a small hole opens in a front garden](docs/screens/suburbs-noon.jpg) |
+| ![Seaside: beach umbrellas, lifeguard tower, the pier and the tide line](docs/screens/seaside.jpg) | ![Dusk: a big hole pulls in houses, cars and a bus](docs/screens/late-game-dusk.jpg) |
+| ![Morning: a garden tree goes down whole](docs/screens/heat-morning.jpg) | ![Noon: a small hole opens in a front garden](docs/screens/suburbs-noon.jpg) |
 | ![Fun Fair at golden hour: the hole opens under the ferris wheel](docs/screens/fairground-golden.jpg) | ![Fun Fair at night: festoons, lit rides and the whirlpool](docs/screens/fairground-night.jpg) |
 | ![City event: the parade — cake floats and drummer blocks](docs/screens/parade.jpg) | ![Airport City: the airliner, the largest meal in the game](docs/screens/airport.jpg) |
 | ![Railway Town: the station platform and level crossings](docs/screens/railway-station.jpg) | ![Breakout: the hole escapes into the countryside and the capital's blocks crumble](docs/screens/phase2-crumble.jpg) |
