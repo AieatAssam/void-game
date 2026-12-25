@@ -29,8 +29,12 @@ export function unlock() {
   if (ctx) return;
   ctx = new AudioContext();
   buildGraph(ctx);
-  document.addEventListener('visibilitychange', () => { if (!ctx) return; if (document.hidden) ctx.suspend(); else ctx.resume(); }); // (no sound, and no CPU, from a hidden tab)
+  document.addEventListener('visibilitychange', () => { if (!ctx) return; if (document.hidden) ctx.suspend(); else if (!paused) ctx.resume(); }); // (no sound, and no CPU, from a hidden tab)
 }
+
+let paused = false;
+/** Freeze the audio clock with everything scheduled on it while the game is paused (pause.js). */
+export function setPaused(on) { paused = on; if (ctx && ctx.state !== 'closed') (on ? ctx.suspend() : ctx.resume()).catch(() => {}); }
 
 export function toggleMute() {
   muted = !muted;
@@ -514,7 +518,7 @@ const SP_ROOT = [41.2, 43.65, 49, 55, 58.27, 65.41, 73.42, 77.78, 87.31, 98, 110
 const PENT = [0, 2, 4, 7, 9];
 let sp = null;
 /** Resume a context that was created before the first gesture (?space starts without a click). */
-export function wake() { if (ctx && ctx.state === 'suspended') ctx.resume(); }
+export function wake() { if (ctx && !paused && ctx.state === 'suspended') ctx.resume(); }
 export const space = {
   /** The bed: a sub drone, a slow open fifth, and a band of "solar wind" that follows how fast the hole moves. */
   start() {

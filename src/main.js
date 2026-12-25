@@ -18,6 +18,8 @@ import { newStats, scoreRun, renderPicker, unlocked, totalStars, LANDMARK, devRu
 import { installBot, installHumanRun } from './bot.js';
 import { UPGRADES, ECON, save, persist, level, buy, todaySeed } from './meta.js';
 import * as sfx from './sfx.js';
+import { input, installInput, readSteer, limitBend } from './input.js';
+import { installPause, pause } from './pause.js';
 import { Post } from './post.js';
 import { Pain } from './pain.js';
 import { Sparks, Debris, SMOKE, Wisps, Birds, Rubble } from './fx.js';
@@ -300,11 +302,11 @@ function openDraft() {
   if (!opts.length) return;
   if (BOT) { takePerk(opts[0]); return; } // the playtest bot takes the first offer, instantly
   state.draft = opts;
-  draftEl.innerHTML = `<p>The void mutates · pick one <small>(1-${opts.length})</small></p>`;
+  draftEl.innerHTML = `<p>The void mutates · pick one <small class="on-keys">(1-${opts.length})</small><small class="on-pad">(A)</small></p>`;
   draftEl.append(...opts.map((id, i) => {
     const pk = PERKS[id], b = document.createElement('button');
     b.className = 'chal perk';
-    b.innerHTML = `<b>${pk.icon} ${pk.name}</b><small>${pk.desc}</small><em>${i + 1}</em>`;
+    b.innerHTML = `<b>${pk.icon} ${pk.name}</b><small>${pk.desc}</small><em class="on-keys">${i + 1}</em>`;
     b.onclick = () => takePerk(id);
     return b;
   }));
@@ -329,7 +331,7 @@ function takePerk(id) {
 }
 addEventListener('keydown', (e) => {
   const i = +e.key - 1;
-  if (state?.draft && i >= 0 && i < state.draft.length) { e.preventDefault(); e.stopImmediatePropagation(); takePerk(state.draft[i]); }
+  if (!pause.on && state?.draft && i >= 0 && i < state.draft.length) { e.preventDefault(); e.stopImmediatePropagation(); takePerk(state.draft[i]); }
 }, true);
 function perkChips() {
   perksEl.replaceChildren(...state.perks.filter((id) => !!PERKS[id].p3 === (state.phase === 3)).map((id) => Object.assign(document.createElement('span'), { textContent: PERKS[id].icon, title: `${PERKS[id].name}: ${PERKS[id].desc}` })));
@@ -367,46 +369,24 @@ if (/[?&]perfhook\b/.test(location.search)) window.__perfHook = () => {
 window.__info = () => { const r = renderer.info.render; return { calls: r.drawCalls, tris: r.triangles, frameCalls: r.frameCalls }; };
 if (location.search.includes('bot')) { installBot(); installHumanRun(); }
 
-// ---------- input: steer toward pointer / drag / keys ----------
-const input = { keys: new Set(), drag: null, mouse: null };
-addEventListener('keydown', (e) => {
-  input.keys.add(e.key.toLowerCase());
-  if (e.key.toLowerCase() === 'm') muteToggle();
-});
-addEventListener('keyup', (e) => input.keys.delete(e.key.toLowerCase()));
-addEventListener('blur', () => { input.keys.clear(); input.drag = null; input.mouse = null; });
+// ---------- input: src/input.js collects mouse, keys, touch and gamepad; steer() turns the request into a course ----------
 const canvas = renderer.domElement;
-canvas.addEventListener('pointerdown', (e) => {
-  if (e.pointerType === 'mouse' || input.drag) return;
-  input.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
-  canvas.setPointerCapture(e.pointerId);
-});
-canvas.addEventListener('pointermove', (e) => {
-  if (e.pointerType === 'mouse') input.mouse = { x: e.clientX - innerWidth / 2, y: e.clientY - innerHeight / 2 };
-  else if (input.drag?.id === e.pointerId) { input.drag.dx = e.clientX - input.drag.x; input.drag.dy = e.clientY - input.drag.y; }
-});
-const releaseDrag = (e) => { if (input.drag?.id === e.pointerId) input.drag = null; };
-canvas.addEventListener('pointerup', releaseDrag);
-canvas.addEventListener('pointercancel', releaseDrag);
-canvas.addEventListener('lostpointercapture', releaseDrag);
-canvas.addEventListener('pointerleave', () => { input.mouse = null; });
+installInput(canvas, { playing: () => !!state?.playing });
+addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'm' && !e.repeat && !e.metaKey && !e.ctrlKey) muteToggle(); });
 
 /**
  * Steering. Mouse = "go here": the hole arrives at the ground point under the cursor and settles there (speed eases
  * off inside a few metres, stops inside its own rim), and if something it can swallow is near that point the aim
- * snaps onto it. Distances are in world metres, so it feels the same at every zoom. Keys and touch-drag are a
+ * snaps onto it. Distances are in world metres, so it feels the same at every zoom. Keys, touch-drag and gamepad are a
  * joystick with a gentle bend toward edible things just ahead.
  */
 const _ray = new THREE.Raycaster(), _ndc = new THREE.Vector2(), _ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), _hit = new THREE.Vector3();
 function steer() {
-  let x = 0, z = 0;
-  const k = input.keys;
-  if (k.has('a') || k.has('arrowleft')) x -= 1;
-  if (k.has('d') || k.has('arrowright')) x += 1;
-  if (k.has('w') || k.has('arrowup')) z -= 1;
-  if (k.has('s') || k.has('arrowdown')) z += 1;
+  const ask = readSteer();
+  let { x, z } = ask;
   aim.visible = false;
-  if (!x && !z && input.mouse && !input.drag) {
+  if (ask.by === 'mouse') {
+    if (!input.mouse) { lock = null; return [0, 0]; }
     // where on the ground the cursor points
     _ndc.set(input.mouse.x / (innerWidth / 2), -input.mouse.y / (innerHeight / 2));
     _ray.setFromCamera(_ndc, camera);
@@ -416,18 +396,13 @@ function steer() {
       if (snap) { tx = snap.x; tz = snap.z; }
       const dx = tx - hole.x, dz = tz - hole.z, d = Math.hypot(dx, dz);
       // a locked target (often running away) is chased at full speed right onto it; bare ground eases in and parks
-      const dead = snap ? 0 : hole.r * 0.35, ease = snap ? 0.4 : Math.max(2.5, hole.r * 0.35);
+      const dead = snap ? 0 : hole.r * 0.35, ease = snap ? Math.max(0.4, hole.r * 0.5) : Math.max(2.5, hole.r * 0.35); // (eases only once the target is well inside the rim: a big fast hole shook back and forth over one it could not swallow yet)
       const f = THREE.MathUtils.clamp((d - dead) / ease, 0, 1);
       if (d > 1e-3) { x = (dx / d) * f; z = (dz / d) * f; }
       showAim(tx, tz, snap);
     }
   } else {
     lock = null;
-    const v = input.drag ? { x: input.drag.dx, y: input.drag.dy } : null;
-    if (!x && !z && v) {
-      const full = 64, len = Math.hypot(v.x, v.y);
-      if (len > 10) { const m = Math.min(1, (len - 10) / full) / len; x = v.x * m; z = v.y * m; }
-    }
     // joystick assist: bend a little toward the best edible thing just ahead
     const len0 = Math.hypot(x, z);
     if (len0 > 0.2) {
@@ -439,6 +414,7 @@ function steer() {
     }
   }
   [x, z] = rimMagnet(x, z);
+  if (ask.by !== 'mouse') [x, z] = limitBend(x, z, ask.x, ask.z); // (both aids pulling the same way added up to 41 degrees)
   const len = Math.hypot(x, z);
   if (len > 1) { x /= len; z /= len; }
   return state.reverse > 0 ? [-x, -z] : [x, z];
@@ -656,14 +632,14 @@ function powerChips() {
 // (created on first use: newRun builds the buttons before this part of the module has run)
 function abilBox() { return $('abil') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'abil' })); }
 function useAbility(i) {
-  if (state?.phase === 3) return; // City/island abilities do not have planet-stage effects.
+  if (state?.phase >= 3 || state?.draft || pause.on) return; // City/island abilities have no effect on the planet or in space; a draft or a pause must not burn a cooldown.
   if (abilities?.use(i, { hole, city, director, state })) sfx.whoosh();
 }
 function renderAbilityButtons() {
   abilBox().replaceChildren(...abilities.list.map((a, i) => {
     const b = document.createElement('button');
     b.className = 'abil';
-    b.innerHTML = `<i></i><b>${a.icon}</b><small>${i ? 'E' : 'Space'}</small>`;
+    b.innerHTML = `<i></i><b>${a.icon}</b><small><span class="on-keys">${i ? 'E' : 'Space'}</span><span class="on-pad">${i ? 'X' : 'A'}</span></small>`;
     b.title = `${a.name} — ${a.desc}`;
     b.onpointerdown = (e) => { e.stopPropagation(); e.preventDefault(); useAbility(i); };
     return b;
@@ -671,7 +647,7 @@ function renderAbilityButtons() {
 }
 function abilityHud() {
   const box = abilBox();
-  setHidden(box, !state.playing || state.phase === 3 || !abilities.list.length);
+  setHidden(box, !state.playing || state.phase >= 3 || !abilities.list.length);
   abilities.list.forEach((a, i) => {
     const el = box.children[i];
     if (!el) return;
@@ -682,9 +658,9 @@ function abilityHud() {
 addEventListener('keydown', (e) => {
   if (!state?.playing || e.repeat) return;
   if (e.key === ' ') { e.preventDefault(); useAbility(0); }
-  if (e.key.toLowerCase() === 'e') useAbility(1);
+  if (e.code ? e.code === 'KeyE' : e.key.toLowerCase() === 'e') useAbility(1);
 });
-addEventListener('contextmenu', (e) => { if (state?.playing) { e.preventDefault(); useAbility(abilities.list.length > 1 ? 1 : 0); } });
+addEventListener('contextmenu', (e) => { if (state?.playing) { e.preventDefault(); if (input.device !== 'touch') /* (a long press while steering) */ useAbility(abilities.list.length > 1 ? 1 : 0); } });
 
 /** Dash afterimages: rim-coloured ghosts of the hole left along the path. */
 function dashFx() {
@@ -995,8 +971,9 @@ function renderCards() {
   }));
 }
 renderCards();
-function muteToggle() { $('mute').textContent = sfx.toggleMute() ? '♪̸' : '♪'; }
-$('mute').onclick = muteToggle;
+let muted = false;
+function muteToggle() { $('mute').textContent = (muted = sfx.toggleMute()) ? '♪̸' : '♪'; }
+$('mute').onclick = () => { muteToggle(); $('mute').blur(); }; // (Enter or a pad's A must not press it again later)
 
 const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
@@ -1126,7 +1103,7 @@ if (!location.search.includes('nothumbs')) {
 const planetStub = () => ({ // what the shared code touches on `city` once the town is gone
   entities: [], settlements: [], tiles: [], events: [], mixers: [], smokers: [], group: new THREE.Group(), capital: null, scaleK: 1, half: Infinity, bound: Infinity, mood: { name: 'Planet' }, N: 0,
   target: () => null, targetScore: () => 0, buildingsLeft: () => 0, groundY: () => 0, groundSpan: () => [0, 0], groundTilt: () => null, surfaceSpeed: () => 1,
-  budget() {}, update: () => [], syncBatches() {}, cullTraffic() {}, evacuate() {}, dispose() {},
+  budget() {}, update: () => [], syncBatches() {}, cullTraffic() {}, cullView() {}, evacuate() {}, dispose() {},
 });
 let planetCtxObj = null;
 const planetCtx = () => planetCtxObj ??= ({
@@ -1265,8 +1242,7 @@ async function breakout(quick = false) {
   const screen = $('screen'), load = $('load'), menu = $('menu');
   const wasPlaying = state.playing, wasScreenHidden = screen.hidden, wasLoading = screen.classList.contains('loading');
   const wasLoadHidden = load.hidden, wasMenuHidden = menu.hidden;
-  state.playing = false;
-  input.keys.clear(); input.drag = null; input.mouse = null;
+  state.playing = false; // (what is held stays held: a thumb down through the swap steers on the other side)
   screen.hidden = false; screen.classList.add('loading'); menu.hidden = true; load.hidden = false;
   setLoad('Opening countryside…', 0.96);
   try {
@@ -1330,7 +1306,6 @@ async function breakout(quick = false) {
     finally { city.update = update; reg.reveal = reveal; if (priorEvents === undefined) delete city.events; else city.events = priorEvents; }
     setLoad('Opening countryside…', 1);
   } finally {
-    input.keys.clear(); input.drag = null; input.mouse = null;
     state.playing = wasPlaying;
     screen.classList.toggle('loading', wasLoading);
     screen.hidden = wasScreenHidden; load.hidden = wasLoadHidden; menu.hidden = wasMenuHidden;
@@ -1701,10 +1676,28 @@ function perfOverlay(jsMs, subMs) {
     g.fillRect(x, y(v), Math.max(1, W / 600), H - y(v));
   }
 }
+const inRun = () => !starting && !state.over && (state.playing || !!state.asc) && $('screen').hidden && !document.querySelector('#wres, #spres');
+const controls = installPause({
+  canPause: inRun,
+  escTaken: () => !!state.asc?.takesEsc?.(), // (the finale: Esc skips it, or shows its buttons)
+  canEnd: () => state.playing && !state.breaking && !state.ascending && !state.asc,
+  endLabel: () => (state.phase >= 3 ? 'Quit to menu' : 'End this run'),
+  end: () => (state.phase >= 3 ? planetCtx().toMenu() : endRun(false, 'Run ended')),
+  resumed: () => timer.update(), // (the time spent paused is dropped, not played)
+  redraw: () => { const d = state.draft; state.draft = d || []; try { frame(0, 0); } finally { state.draft = d; } }, // (one still picture at the new window size: a draft's frame is the step that moves nothing)
+  ability: useAbility,
+  back: () => { if (state.asc?.takesEsc?.()) { state.asc.escape(); return true; } for (const p of ['shop', 'book']) if (!$(p).hidden) { $(p).hidden = true; return true; } return false; },
+  muted: () => muted, toggleMute: muteToggle,
+  autoPause: !BOT && !/[?&]nopause\b/.test(location.search) && (!navigator.webdriver || /[?&]autopause\b/.test(location.search)),
+});
+$('helpBtn').onclick = () => controls.help();
 const menuGate = frameGate(Math.min(30, FPS_CAP || 30));
 const gate = frameGate(); // (phones: at most 60 rendered frames a second, whatever the panel's refresh rate; ?fpscap=N)
 let lastPhase = 0;
 renderer.setAnimationLoop((now) => {
+  controls.tick(now ?? performance.now(), state);
+  if (!state.playing || state.phase >= 3) setHidden(abilBox(), true); // (hud() only runs in the town and the country: the button stayed up over the menu, the planet and space)
+  if (pause.on) return;
   if (window.__pause) return; // (dev: step with __tick / __snap)
   const preview = !state.playing && !state.over && !starting && !state.asc && state.phase === 1;
   if (!(preview ? menuGate : gate)(now ?? performance.now())) return;
@@ -2036,6 +2029,7 @@ function frame(dt, wallDt = dt) {
     state.comboT = 0.9 + m.comboT + (state.happy > 0 ? 0.3 : 0);
     state.bonus += Math.min(state.combo - 1, 8) * m.comboPay; // long chains are fun, not a money printer
     if (state.combo >= 3) combo(state.combo);
+    powerups.onCombo?.(state.combo, hole, state);
     st.maxCombo = Math.max(st.maxCombo, state.combo);
   }
   state.best = Math.max(state.best, hole.r);
@@ -2110,6 +2104,7 @@ function frame(dt, wallDt = dt) {
   const lodK = city.lodScale ? city.lodScale(hole.r) : 1;
   const sc = sun.shadow.camera, ext = Math.min(Math.max(25, (camDist / LENS) * 0.9), Math.max(40, 38 * lodK));
   if (sc.right !== ext) { sc.left = sc.bottom = -ext; sc.right = sc.top = ext; sc.updateProjectionMatrix(); }
+  city.cullView(camera, sun); // (both cameras are final from here on)
 
   sparks.update(dt);
   debris.update(dt);

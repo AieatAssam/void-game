@@ -86,7 +86,7 @@ island-scale second phase are this project's own spin on it.
   10 stars open a second ability slot.
 - **Weekly:** one city per week with a twist — Low Gravity, Everything Is Ducks, Miniature, Night Shift or Rush Hour.
 
-Controls: mouse, touch-drag or WASD · Space / right-click / `E` fire abilities · `M` mutes.
+Controls: mouse, touch-drag, WASD / arrows or a gamepad (left stick) · Space / right-click / `E` or `A` / `X` on a gamepad fire abilities · `Esc`, `P`, Start or the on-screen button pauses and lists the controls · `M` mutes. Leaving the window pauses too (`?nopause` turns that off).
 
 ## How it's made
 - **Engine:** [three.js](https://threejs.org) `WebGPURenderer` + Vite, every shader written in TSL (three's node shading language).
