@@ -1,6 +1,9 @@
 from kit import *
 
 
+DETAIL = 1.0
+
+
 def build():
     p = [box('deck', (0.7, 0.34, 0.1), loc=(0, 0, 0.26), color='mint', bev=0.04),
          sphere('rear', 0.3, loc=(-0.32, 0, 0.45), color='mint', seg=24, scale=(1.2, 0.8, 0.75)),
@@ -17,5 +20,5 @@ def build():
         p += [cyl(f'grip{s}', 0.035, 0.12, loc=(0.4, s * 0.33 + (0.12 if s < 0 else 0), 1.02), color='ink', rot=(math.pi / 2, 0, 0), seg=10, bev=0.01),
               cyl(f'mstem{s}', 0.012, 0.18, loc=(0.4, s * 0.24, 1.02), color='steel', rot=(0, -0.3, 0), seg=8, bev=0),
               sphere(f'mirror{s}', 0.05, loc=(0.35, s * 0.24, 1.2), color='steel', seg=10, scale=(0.4, 1, 0.8))]
-    p += wheel('wf', 0.2, 0.14, 0.46, 0.07) + wheel('wr', 0.2, 0.14, -0.4, 0.07)
-    return finish(join(p, 'scooter'))
+    p += toy_wheel('wf', 0.2, 0.15, 0.46, 0.0, z=0.2) + toy_wheel('wr', 0.2, 0.15, -0.4, 0.0, z=0.2)  # painted hubs, no tread blocks
+    return finish(join(p, 'scooter'), lod=[0.45, 0.25])

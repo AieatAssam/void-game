@@ -7,7 +7,7 @@ const b = await chromium.launch({ headless: true, channel, args: ['--ignore-gpu-
 const p = await b.newPage({ viewport: { width: 640, height: 400 } });
 p.on('pageerror', (e) => console.log('pageerror', e.message.slice(0, 300)));
 const planet = who === 'planet';
-await p.goto(`http://127.0.0.1:${process.env.PORT || 5174}/?${planet ? '' : 'bot&'}webgl&q=low&grass=0&nothumbs${query}`);
+await p.goto(`http://127.0.0.1:${process.env.PORT || 5174}/?${planet ? '' : 'bot&'}webgl&q=low&nothumbs${query}`);
 // town / region: the menu is the "ready" signal. planet: ?planet starts straight in (no menu): wait for the world and the bot entry
 if (planet) await p.waitForFunction(() => window.__planet && window.__planetBot, null, { timeout: 900000 });
 else await p.waitForSelector('#menu:not([hidden])', { timeout: 900000 });

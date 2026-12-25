@@ -12,6 +12,11 @@ const POW = {
   nova: { name: 'NOVA', color: [1.0, 0.95, 0.85], css: '#fff1d8', dur: 0, blurb: 'drags everything near into the hole' },
 };
 const KINDS = Object.keys(POW);
+/**
+ * The growth rush: a hole can only swell so fast (tiers.js minTime), and bot runs sat on that limit 96-99% of the time, so eating well changed nothing. The events that take a decision (hunting the rival,
+ * diving into a storm, crossing the screen for a power-up, a siege orb) lift the limit `k`-fold for some seconds; any hit ends it. `most`: seconds a tier can use (108 s - 32 s = 76 s at the fastest).
+ */
+export const RUSH = { k: 2, most: 32, hold: 12, rival: 8, storm: 7, orb: 5, power: 2 };
 
 export const extraMethods = {
   initExtras(ctx) {
@@ -42,6 +47,15 @@ export const extraMethods = {
 
   disposeExtras() { this.puEl?.remove(); this.beamMesh?.geometry.dispose(); this.beamMesh?.material.dispose(); this.flareMesh?.geometry.dispose(); this.flareMesh?.material.dispose(); },
 
+  /** Start or extend the growth rush by `s` seconds; false when the tier's allowance is used up (the cards then promise nothing). */
+  rush(s) {
+    const left = RUSH.most - this.rushSum; if (this.phase !== 'play' || left < 0.5) return false;
+    if (!(this.rushT > 0)) this.ctx.sfx.space.ion();
+    this.rushT = Math.min(RUSH.hold, left, Math.max(0, this.rushT) + s); this.flare = Math.max(this.flare || 0, 1.6); return true;
+  },
+  /** A hit ends the rush; true when there was one to lose. */
+  endRush() { const on = this.rushT > 0; this.rushT = 0; return on; },
+
   /** Active power-up multipliers read by the step. */
   pw(k) { if (k === 'shield' && this.k?.noShield) return false; return (this.pu?.active[k] || 0) > 0; },
 
@@ -50,17 +64,24 @@ export const extraMethods = {
     this.stunT = Math.max(0, this.stunT - dt);
     for (const k of KINDS) if (this.pu.active[k] > 0) this.pu.active[k] = Math.max(0, this.pu.active[k] - dt);
     this.stats.peakChain = Math.max(this.stats.peakChain, this.combo || 0);
-    if (this.phase !== 'play') { this.sflare = null; return; }
+    this.tideK = 0;
+    if (this.phase !== 'play') { this.sflare = null; this.rushT = 0; return; }
+    if (this.rushT > 0) { this.rushT = Math.max(0, this.rushT - dt); if ((this.rushSum += dt) >= RUSH.most) this.rushT = 0; }
+    if (!this.rushSaid && !(this.rushT > 0) && this.t > 25 && this.rushSum === 0) { this.rushSaid = true; if (tier.id <= 2) ctx.hint('Rivals, storms and power-ups make you swell twice as fast'); }
     // ---- tidal pull: a body far bigger than the hole leans on it (slower than you, never a trap)
-    if (tier.hazards.includes('tidal')) {
+    if (tier.hazards.includes('tidal') && !this.k.noHaz) {
       let px = 0, pz = 0;
       for (const o of this.bodies) {
         if (o.state || o.b < 3.5 * r || o.k >= K.galaxy) continue;
-        const dx = o.x - this.hx, dz = o.z - this.hz, d = Math.hypot(dx, dz), reach = 1.8 * o.b;
+        const dx = o.x - this.hx, dz = o.z - this.hz, d = Math.hypot(dx, dz), reach = 2.6 * o.b;
         if (d > reach || d < 1e-6) continue;
-        const k = (1 - d / reach) ** 2 * 0.2 * this.vk * r; // (x vk: the pull keeps its share of your speed) px += dx / d * k; pz += dz / d * k;
+        const k = (1 - Math.max(0, d - o.b) / (reach - o.b)) ** 2 * 0.25; // (strongest at the rim: a quarter of the old top speed)
+        px += dx / d * k; pz += dz / d * k;
       }
-      this.hx += px * dt; this.hz += pz * dt;
+      const l = Math.hypot(px, pz), cap = l > 0.25 ? 0.25 / l : 1, v = cap * this.vk * r * dt; // (several bodies at once pull no harder than one; x vk: the pull keeps its share of your speed)
+      this.tideK = Math.min(0.25, l);
+      this.hx += px * v; this.hz += pz * v;
+      if (this.tideK > 0.08 && this.tideTier !== tier.id) { this.tideTier = tier.id; ctx.hint('Tidal pull · a giant is dragging you in'); }
     }
     // ---- siege orbs: the nearest one aims at you, then fires. Standing out of the line is enough; eating the orb ends it.
     if (!this.k.noHaz) {
@@ -77,7 +98,7 @@ export const extraMethods = {
           if (!B.hit && along > 0 && Math.abs(perp) < 1.1 * r) {
             B.hit = true;
             if (this.pw('shield')) ctx.card('SHIELDED', 'THE BEAM BREAKS ON YOU');
-            else { const sgn = perp >= 0 ? 1 : -1; this.hx += -ez * sgn * 3 * r; this.hz += ex * sgn * 3 * r; this.stunT = 0.9 * this.k.stun; this.stats.flareHits++; this.eatenW = Math.max(0, this.eatenW - this.total * tier.goal * 0.006 * this.k.flareCost); st.shake = Math.max(st.shake || 0, 0.8); ctx.hint('Beam hit · steering dazed'); this.beamT = 14; ctx.sfx.space.flareHit(); navigator.vibrate?.([80, 40, 120]); }
+            else { const sgn = perp >= 0 ? 1 : -1; this.hx += -ez * sgn * 3 * r; this.hz += ex * sgn * 3 * r; this.stunT = 0.9 * this.k.stun; this.stats.flareHits++; this.eatenW = Math.max(0, this.eatenW - this.total * tier.goal * 0.006 * this.k.flareCost); st.shake = Math.max(st.shake || 0, 0.8); ctx.hint(this.endRush() ? 'Beam hit · growth rush lost' : 'Beam hit · steering dazed'); this.beamT = 14; ctx.sfx.space.flareHit(); navigator.vibrate?.([80, 40, 120]); }
           }
         } else { this.beam = null; this.beamT = Math.max(this.beamT, (9 + rnd() * 5) * this.k.flare); }
       }
@@ -126,7 +147,7 @@ export const extraMethods = {
             if (this.pw('shield') && !this.k.noShield) { ctx.card('SHIELDED', 'THE FLARE BREAKS ON YOU'); this.sflare = null; this.flareT = (24 + rnd() * 14) * this.k.flare; this.stats.flaresDodged++; return; }
             const k = (3 * r) / (d || 1); this.hx += dx * k; this.hz += dz * k; this.stunT = 1.3 * this.k.stun; this.stats.flareHits++;
             this.eatenW = Math.max(0, this.eatenW - this.total * tier.goal * 0.015 * this.k.flareCost);
-            st.shake = Math.max(st.shake || 0, 0.8); ctx.hint('Flare hit · steering dazed'); ctx.sfx.space.flareHit(); navigator.vibrate?.([80, 40, 120]);
+            st.shake = Math.max(st.shake || 0, 0.8); ctx.hint(this.endRush() ? 'Flare hit · growth rush lost' : 'Flare hit · steering dazed'); ctx.sfx.space.flareHit(); navigator.vibrate?.([80, 40, 120]);
           }
           if (u >= 1) { if (!F.hit) { this.stats.flaresDodged++; this.eatenW += this.total * tier.goal * 0.004; } this.sflare = null; this.flareT = (24 + rnd() * 14) * this.k.flare; }
         }
@@ -150,7 +171,7 @@ export const extraMethods = {
 
   takePower(kind, ctx) {
     const def = POW[kind], r = this.r;
-    this.stats.powerups++;
+    this.stats.powerups++; this.rush(RUSH.power);
     ctx.card(def.name, def.blurb.toUpperCase()); ctx.sfx.space.power(kind); navigator.vibrate?.(50); ctx.state.shake = Math.max(ctx.state.shake || 0, 0.3);
     this.flare = Math.max(this.flare || 0, 1.5);
     if (kind === 'nova') {
@@ -194,7 +215,7 @@ export const extraMethods = {
     const el = this.puEl; if (!el) return;
     const hb = document.getElementById('hud')?.getBoundingClientRect().bottom; if (hb) el.style.top = `${Math.round(hb + 6)}px`; // (under the HUD, wherever it wrapped to)
     const on = KINDS.filter((k) => this.pu.active[k] > 0);
-    el.innerHTML = [...(this.frenzyT > 0 ? [`<span style="background:#3a1a00cc;color:#ffd070;border:1.5px solid #ffb030;padding:3px 10px;border-radius:999px">FRENZY ×2 ${this.frenzyT.toFixed(0)}</span>`] : []), ...(this.stunT > 0 ? [`<span style="background:#5a1a1acc;color:#ffb0a0;padding:3px 10px;border-radius:999px">DAZED</span>`] : []), ...on.map((k) => `<span style="background:#0d0820cc;color:${POW[k].css};border:1.5px solid ${POW[k].css};padding:3px 10px;border-radius:999px">${POW[k].name} ${this.pu.active[k].toFixed(0)}</span>`)].join('');
+    el.innerHTML = [...(this.frenzyT > 0 ? [`<span style="background:#3a1a00cc;color:#ffd070;border:1.5px solid #ffb030;padding:3px 10px;border-radius:999px">FRENZY ×2 ${this.frenzyT.toFixed(0)}</span>`] : []), ...(this.rushT > 0 ? [`<span style="background:#2a1260cc;color:#e8dcff;border:1.5px solid #c9a8ff;padding:3px 10px;border-radius:999px">GROWTH RUSH ${this.rushT.toFixed(0)}</span>`] : []), ...(this.tideK > 0.08 ? [`<span style="background:#0a2038cc;color:#9fd0ff;border:1.5px solid #5a9ad8;padding:3px 10px;border-radius:999px">TIDAL PULL</span>`] : []), ...(this.stunT > 0 ? [`<span style="background:#5a1a1acc;color:#ffb0a0;padding:3px 10px;border-radius:999px">DAZED</span>`] : []), ...on.map((k) => `<span style="background:#0d0820cc;color:${POW[k].css};border:1.5px solid ${POW[k].css};padding:3px 10px;border-radius:999px">${POW[k].name} ${this.pu.active[k].toFixed(0)}</span>`)].join('');
   },
 };
 

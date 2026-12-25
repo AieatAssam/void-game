@@ -22,9 +22,10 @@ const LIGHTS = new Set(['ferris_wheel', 'carousel', 'tile_fair', 'tile_runway', 
 
 // One material for (almost) the whole game; per-object flags ride on mesh.userData.toyFlags.
 export const toyMaterial = makeToy();
+const toyCoat = makeToy({ coat: true }); // vehicles and cloth: clearcoat and sheen
 const walkMaterial = pedMaterial();
 // variants for city-wide traffic, which is culled per instance (a stable seed attribute replaces the instance index)
-const toySeeded = makeToy({ seeded: true }), walkSeeded = pedMaterial({ seeded: true });
+const toySeeded = makeToy({ seeded: true }), toyCoatSeeded = makeToy({ seeded: true, coat: true }), walkSeeded = pedMaterial({ seeded: true });
 export { pedTime, glow };
 
 /** meshopt quantizes attributes (e.g. 3 x int16) - formats WebGPU can't fetch. Expand them to float32 once. */
@@ -37,7 +38,10 @@ function dequantize(geo) {
   }
 }
 
-const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+// Every model is drawn with the shared materials below, so its own embedded palette images (~700 before the menu) are never
+// used. Skipping them saves an object URL, a fetch and an image decode each: most of the main-thread time of a cold load.
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+  .register(() => ({ name: 'VOID_no_textures', loadTexture: () => Promise.resolve(null) }));
 // low tier never draws LOD0, so it downloads only the 25% and 8% models (and uses LOD1 as its "full" model)
 const DIRS = Q.tier === 'low' ? ['lod/', 'lod2/'] : ['', 'lod/', 'lod2/'];
 
@@ -47,10 +51,10 @@ async function loadModel(name, meta, tick) {
   const [gltf, lod, lod2] = files.length === 3 ? files : [files[0], { scene: files[0].scene.clone() }, files[1]];
   let ped = false;
   gltf.scene.traverse((o) => { if (o.isMesh && o.geometry.attributes._swing) ped = true; });
-  const material = ped ? walkMaterial : toyMaterial;
   const edible = meta.kind === 'prop' || meta.kind === 'unit';
   const building = meta.tier >= 3 && meta.height > 4 && !VEHICLES.has(name);
   const kind = VEHICLES.has(name) ? 1 : FABRIC.has(name) ? 2 : LIGHTS.has(name) ? 3 : 0;
+  const coat = kind === 1 || kind === 2, material = ped ? walkMaterial : coat ? toyCoat : toyMaterial;
   const flags = new THREE.Vector4(name.startsWith('tree') ? 1 : 0, building ? 1 : 0, edible ? meta.tier : 0, kind);
   for (const s of [gltf.scene, lod.scene, lod2.scene]) {
     s.traverse((o) => {
@@ -61,7 +65,7 @@ async function loadModel(name, meta, tick) {
       o.userData.toyFlags = flags;
     });
   }
-  return [name, { name, scene: gltf.scene, lod: lod.scene, lod2: lod2.scene, clips: gltf.animations, meta, material, flags, seeded: ped ? walkSeeded : toySeeded }];
+  return [name, { name, scene: gltf.scene, lod: lod.scene, lod2: lod2.scene, clips: gltf.animations, meta, material, flags, seeded: ped ? walkSeeded : coat ? toyCoatSeeded : toySeeded }];
 }
 
 let packManifest = null;

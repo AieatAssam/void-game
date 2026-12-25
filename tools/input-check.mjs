@@ -12,7 +12,7 @@ const url = (q) => `http://127.0.0.1:${process.env.PORT || 5174}/${q}`;
 const near = (a, b, pct, label) => assert.ok(Math.abs(a - b) <= Math.max(0.02, Math.max(a, b) * pct), `${label}: ${a.toFixed(3)} vs ${b.toFixed(3)}`);
 
 try {
-  await page.goto(url('?webgl&nothumbs&q=low&grass=0&nomagnet&noarmy&nothreat&nowatch&seed=3&nofinale'));
+  await page.goto(url('?webgl&nothumbs&q=low&nomagnet&noarmy&nothreat&nowatch&seed=3&nofinale'));
   await page.waitForSelector('#menu:not([hidden])');
   await page.locator('#play').click();
   await page.waitForFunction(() => window.__game?.().state.playing);

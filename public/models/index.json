@@ -95,10 +95,14 @@
   "mass": 48.181,
   "kind": "prop",
   "height": 3.54,
-  "tris": 27484,
-  "lodTris": 6868,
-  "lod2Tris": 4124,
-  "bytes": 215068,
+  "lod": [
+   0.5,
+   0.34
+  ],
+  "tris": 5008,
+  "lodTris": 2504,
+  "lod2Tris": 1702,
+  "bytes": 53016,
   "clips": []
  },
  "cafe": {
@@ -117,10 +121,14 @@
   "mass": 7.699,
   "kind": "prop",
   "height": 1.935,
-  "tris": 10368,
-  "lodTris": 2878,
-  "lod2Tris": 2640,
-  "bytes": 94992,
+  "lod": [
+   0.5,
+   0.36
+  ],
+  "tris": 4290,
+  "lodTris": 2144,
+  "lod2Tris": 1544,
+  "bytes": 45916,
   "clips": []
  },
  "car_b": {
@@ -128,10 +136,14 @@
   "mass": 7.188,
   "kind": "prop",
   "height": 2.035,
-  "tris": 10844,
-  "lodTris": 3096,
-  "lod2Tris": 2802,
-  "bytes": 100236,
+  "lod": [
+   0.5,
+   0.36
+  ],
+  "tris": 4916,
+  "lodTris": 2458,
+  "lod2Tris": 1768,
+  "bytes": 51884,
   "clips": []
  },
  "car_c": {
@@ -139,10 +151,14 @@
   "mass": 7.328,
   "kind": "prop",
   "height": 1.885,
-  "tris": 10504,
-  "lodTris": 3008,
-  "lod2Tris": 2724,
-  "bytes": 96852,
+  "lod": [
+   0.5,
+   0.36
+  ],
+  "tris": 4526,
+  "lodTris": 2262,
+  "lod2Tris": 1628,
+  "bytes": 48804,
   "clips": []
  },
  "cement_truck": {
@@ -151,10 +167,14 @@
   "kind": "unit",
   "height": 4.354,
   "unit": "cement",
-  "tris": 24644,
-  "lodTris": 6160,
-  "lod2Tris": 3800,
-  "bytes": 202132,
+  "lod": [
+   0.5,
+   0.34
+  ],
+  "tris": 4028,
+  "lodTris": 2046,
+  "lod2Tris": 1368,
+  "bytes": 46152,
   "clips": [
    "drum"
   ]
@@ -303,10 +323,14 @@
   "mass": 27.068,
   "kind": "prop",
   "height": 3.2,
-  "tris": 5140,
-  "lodTris": 1284,
-  "lod2Tris": 408,
-  "bytes": 45176,
+  "lod": [
+   0.5,
+   0.42
+  ],
+  "tris": 2636,
+  "lodTris": 1316,
+  "lod2Tris": 1104,
+  "bytes": 32568,
   "clips": [
    "water"
   ]
@@ -389,10 +413,14 @@
   "mass": 5.095,
   "kind": "prop",
   "height": 2.62,
-  "tris": 12896,
-  "lodTris": 3224,
-  "lod2Tris": 1452,
-  "bytes": 98360,
+  "lod": [
+   0.45,
+   0.29
+  ],
+  "tris": 4912,
+  "lodTris": 2210,
+  "lod2Tris": 1424,
+  "bytes": 40520,
   "clips": []
  },
  "hotel": {
@@ -433,10 +461,14 @@
   "mass": 31.694,
   "kind": "prop",
   "height": 5.37,
-  "tris": 21304,
-  "lodTris": 5326,
-  "lod2Tris": 2690,
-  "bytes": 164320,
+  "lod": [
+   0.5,
+   0.32
+  ],
+  "tris": 3924,
+  "lodTris": 1962,
+  "lod2Tris": 1254,
+  "bytes": 40564,
   "clips": []
  },
  "karaoke": {
@@ -466,10 +498,14 @@
   "mass": 0.1,
   "kind": "prop",
   "height": 3.02,
-  "tris": 476,
-  "lodTris": 142,
-  "lod2Tris": 116,
-  "bytes": 9272,
+  "lod": [
+   0.53,
+   0.43
+  ],
+  "tris": 266,
+  "lodTris": 140,
+  "lod2Tris": 114,
+  "bytes": 8212,
   "clips": []
  },
  "land_farm": {
@@ -543,11 +579,15 @@
   "mass": 12.478,
   "kind": "prop",
   "height": 1.944,
+  "lod": [
+   0.5,
+   0.36
+  ],
   "rare": true,
-  "tris": 24508,
-  "lodTris": 6126,
-  "lod2Tris": 4950,
-  "bytes": 201956,
+  "tris": 4552,
+  "lodTris": 2276,
+  "lod2Tris": 1638,
+  "bytes": 47948,
   "clips": []
  },
  "neon_sign": {
@@ -723,10 +763,14 @@
   "mass": 0.05,
   "kind": "prop",
   "height": 0.375,
-  "tris": 4668,
-  "lodTris": 1166,
-  "lod2Tris": 372,
-  "bytes": 35724,
+  "lod": [
+   0.4,
+   0.22
+  ],
+  "tris": 1440,
+  "lodTris": 660,
+  "lod2Tris": 366,
+  "bytes": 19052,
   "clips": []
  },
  "planter": {
@@ -746,10 +790,14 @@
   "kind": "unit",
   "height": 1.944,
   "unit": "police",
-  "tris": 26320,
-  "lodTris": 6580,
-  "lod2Tris": 4982,
-  "bytes": 218528,
+  "lod": [
+   0.5,
+   0.36
+  ],
+  "tris": 5178,
+  "lodTris": 2588,
+  "lod2Tris": 1862,
+  "bytes": 55092,
   "clips": [
    "beacon"
   ]
@@ -804,10 +852,14 @@
   "mass": 0.445,
   "kind": "prop",
   "height": 1.24,
-  "tris": 12708,
-  "lodTris": 3176,
-  "lod2Tris": 1408,
-  "bytes": 98492,
+  "lod": [
+   0.45,
+   0.25
+  ],
+  "tris": 4688,
+  "lodTris": 2108,
+  "lod2Tris": 1172,
+  "bytes": 40604,
   "clips": []
  },
  "searchlight": {
@@ -889,10 +941,14 @@
   "kind": "unit",
   "height": 3.91,
   "unit": "tank",
-  "tris": 16362,
-  "lodTris": 4088,
-  "lod2Tris": 1884,
-  "bytes": 124360,
+  "lod": [
+   0.5,
+   0.34
+  ],
+  "tris": 3338,
+  "lodTris": 1682,
+  "lod2Tris": 1202,
+  "bytes": 41412,
   "clips": [
    "fire"
   ]
@@ -902,10 +958,14 @@
   "mass": 8.592,
   "kind": "prop",
   "height": 1.935,
-  "tris": 12428,
-  "lodTris": 4652,
-  "lod2Tris": 4398,
-  "bytes": 123152,
+  "lod": [
+   0.5,
+   0.36
+  ],
+  "tris": 4852,
+  "lodTris": 2426,
+  "lod2Tris": 1746,
+  "bytes": 50520,
   "clips": []
  },
  "tile_beach": {

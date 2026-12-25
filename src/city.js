@@ -4,7 +4,8 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uniformArray, uv, vec4, length, smoothstep, pow, float, dot, If, Discard, positionWorld } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { groundMaterial, groundMaskMaterial, crumbleMaterial } from './surface.js';
+import { groundMaterial, crumbleMaterial } from './surface.js';
+import { SHADOW_LAYER, Fixed } from './look.js';
 import { Terrain } from './terrain.js';
 import { planEvent } from './events.js';
 import { MAX_HOLES } from './hole.js';
@@ -23,7 +24,31 @@ function upload(attr, n) {
   attr.addUpdateRange(0, n);
   attr.needsUpdate = true;
 }
-export const SHADOW_LAYER = 1; // shadow-only stand-in meshes: the sun's shadow camera sees this layer, the view camera doesn't
+/** Queue instance `i` for upload. The buffer is sent in blocks of 64 instances (4 KB): only the blocks touched since the
+ * last upload go, neighbours merged into one range, and past 24 ranges the whole buffer goes. */
+function touch(mesh, i) {
+  (mesh.userData.blocks ??= new Set()).add(i >> 6);
+}
+function flushBlocks(mesh) {
+  const attr = mesh.instanceMatrix, u = mesh.userData;
+  if (u.blocks?.size && u.sent !== undefined) {
+    // (a mesh that wasn't drawn hasn't sent its last ranges: keep those blocks)
+    if (attr.updateRanges.length) for (const b of u.sent) u.blocks.add(b);
+    attr.clearUpdateRanges();
+    const list = [...u.blocks].sort((a, b) => a - b), top = attr.array.length;
+    let from = list[0], to = from;
+    for (let k = 1; k <= list.length; k++) {
+      if (list[k] === to + 1) { to++; continue; }
+      attr.addUpdateRange(from * 1024, Math.min(top, (to + 1) * 1024) - from * 1024);
+      from = to = list[k];
+    }
+    if (attr.updateRanges.length > 24) { attr.clearUpdateRanges(); attr.addUpdateRange(0, top); }
+  }
+  u.sent = u.blocks ? [...u.blocks] : [];
+  u.blocks?.clear();
+  attr.needsUpdate = true;
+}
+
 const CHUNK = 40;
 const LOD_DIST = [15, 60]; // metres from camera to chunk edge: beyond [0] draw LOD1, beyond [1] LOD2
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion();
@@ -226,6 +251,12 @@ export class City {
     this.tileEntities = [];
     this.half = (N * TILE) / 2;
     this.group = new THREE.Group();
+    this.unseen = []; // meshes cullView hid this frame: the first unseenN (the array keeps its length: no garbage)
+    this.unseenN = 0;
+    this.still = new Fixed(); // the instanced meshes
+    this.rigs = new Fixed(); // batched landmarks' skeletons: syncBatches moves them and draws them through the batches
+    this.rigs.visible = false;
+    this.group.add(this.still, this.rigs);
     this.entities = [];
     this.solids = []; // footprints of static props placed so far (layout only)
     this.mixers = [];
@@ -799,6 +830,7 @@ export class City {
       e.obj.updateMatrixWorld(true);
       const parts = this.cloneParts(e.name), objs = [];
       e.obj.traverse((o) => { objs.push(o); if (o.isMesh) o.visible = false; });
+      this.rigs.add(e.obj);
       // one batch per part per 40 m chunk (so batches still frustum-cull); a train is one group
       const where = e.mover ? 'train' : `${Math.floor(e.x / CHUNK)},${Math.floor(e.z / CHUNK)}`;
       for (const part of parts) {
@@ -823,9 +855,8 @@ export class City {
       mesh.receiveShadow = false;
       mesh.frustumCulled = false;
       mesh.userData = { toyFlags: part.flags };
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       items.forEach((it, i) => { (it.e.shadowed ??= []).push({ mesh, i, o: it.node }); mesh.setMatrixAt(i, it.node.matrixWorld); });
-      this.group.add(mesh);
+      this.still.add(mesh);
       this.shadowBatches.push(mesh);
     }
     this.batches = [];
@@ -833,10 +864,9 @@ export class City {
       const mesh = new THREE.InstancedMesh(part.geos[0], part.mat, items.length);
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.userData = { toyFlags: part.flags };
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       items.forEach((it, i) => { it.e.batched.push({ mesh, i, o: it.node }); mesh.setMatrixAt(i, it.node.matrixWorld); });
       mesh.computeBoundingSphere();
-      this.group.add(mesh);
+      this.still.add(mesh);
       this.batches.push({ mesh, geos: part.geos });
     }
   }
@@ -909,7 +939,7 @@ export class City {
     e.alive = false;
     if (e.ao !== undefined && this.ao) { this.aoHide(e.ao); if (e.obj) this.aoFree.push(e.ao); e.ao = undefined; }
     if (e.obj) {
-      this.group.remove(e.obj);
+      e.obj.removeFromParent();
       if (e.mixer) { e.mixer.stopAllAction(); this.mixers.splice(this.mixers.indexOf(e.mixer), 1); }
       this.entities.splice(this.entities.indexOf(e), 1);
     }
@@ -1018,7 +1048,7 @@ export class City {
       let cull = null;
       if (g.roams && (src.seeded || g.crumb) && !g.ground) {
         const n = g.list.length;
-        const seed = new THREE.InstancedBufferAttribute(new Float32Array(n), 1).setUsage(THREE.DynamicDrawUsage);
+        const seed = new THREE.InstancedBufferAttribute(new Float32Array(n), 1);
         if (!src.seeded || g.crumb) { // Phase 2 crumbs (vegetation, rocks, cows): keep their own material, just cull
           cull = { src: new Float32Array(n * 16), seed, reach: Math.max(a.meta.height || 1, a.meta.tier * 2) * 1.6 + 2, revision: 0, packedRevision: -1, packedCells: -1 };
         } else {
@@ -1041,7 +1071,7 @@ export class City {
       // buildings crumble: their own copy of the geometries carries part centres and a per-instance crumble slot
       let crumble = null;
       if (!g.roams && !g.ground && !duck && CRUMBLES.has(g.name) && !a.clips.length) {
-        crumble = new THREE.InstancedBufferAttribute(new Float32Array(g.list.length * 4), 4).setUsage(THREE.DynamicDrawUsage);
+        crumble = new THREE.InstancedBufferAttribute(new Float32Array(g.list.length * 4), 4);
         const wrap = (geo) => {
           const c = new THREE.BufferGeometry();
           for (const [k, v] of Object.entries(geo.attributes)) c.setAttribute(k, v);
@@ -1063,23 +1093,19 @@ export class City {
       // skipped entirely - zero-scale instances still cost their triangles and a shadow pass
       mesh.userData = { geos: [full, lod, lod2], full, tier: g.ground ? Infinity : a.meta.tier, ground: !!g.ground, roams: g.roams, list: g.ground ? null : g.list, toyFlags: a.flags, cull, crumb: g.crumb, crumble };
       g.list.forEach((e, i) => { e.mesh = mesh; e.index = i; this.place(e); });
-      mesh.instanceMatrix.setUsage(g.mover ? THREE.DynamicDrawUsage : THREE.StaticDrawUsage);
+      // (never DynamicDrawUsage here: three then sends the whole buffer at every draw, changed or not, and ignores the
+      // prefix that upload() marked. Default usage sends exactly what needsUpdate asks for)
       if (g.roams) mesh.frustumCulled = false;
       else {
         mesh.computeBoundingSphere();
         if (g.mover) mesh.boundingSphere.radius += 16; // walkers loop around their tile
       }
       this.meshes.push(mesh);
-      this.group.add(mesh);
+      this.still.add(mesh);
     }
     this.batchClones();
     this.buildScenery();
     this.shadowProxies();
-    // what the grass mask pass rasterises (src/grass.js)
-    const lawnMask = groundMaskMaterial(0, 1);
-    this.groundMeshes = this.meshes.filter((m) => m.userData.ground);
-    for (const m of this.groundMeshes) m.userData.grassMask = lawnMask;
-    this.groundMeshes.push(this.field); // terrain brings its own meadow mask
     // contact shadows under every small/medium thing (buildings already cast real shadows)
     const aoList = this.entities.filter((e) => e.meta.tier < 6 && !e.mover?.crumb); // (Phase 2 crumbs: too many, too small)
     this.ao = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), aoMaterial(this.holeField), aoList.length + 64);
@@ -1090,12 +1116,19 @@ export class City {
     aoList.forEach((e, i) => { e.ao = i; });
     for (let i = aoList.length; i < aoList.length + 64; i++) { this.aoFree.push(i); this.aoHide(i); }
     for (const e of aoList) this.placeAO(e);
-    this.group.add(this.ao);
+    this.still.add(this.ao);
+    this.dirty.clear();
+  }
+
+  /** Send the instance buffers touched since the last call. */
+  flush() {
+    for (const mesh of this.dirty) if (mesh === this.ao) flushBlocks(mesh); else mesh.instanceMatrix.needsUpdate = true;
     this.dirty.clear();
   }
 
   aoHide(i) {
     this.ao.setMatrixAt(i, _m.makeScale(0, 0, 0));
+    touch(this.ao, i);
     this.dirty.add(this.ao);
   }
 
@@ -1106,6 +1139,7 @@ export class City {
     _p.set(e.x, this.groundY(e.x, e.z) + 0.03, e.z);
     _s.set(r, 1, r);
     this.ao.setMatrixAt(e.ao, _m.compose(_p, _q.identity(), _s));
+    touch(this.ao, e.ao);
     this.dirty.add(this.ao);
   }
 
@@ -1137,10 +1171,9 @@ export class City {
       g.list.forEach((e, i) => { e.mesh = mesh; e.index = i; this.place(e); });
       mesh.computeBoundingSphere();
       this.meshes.push(mesh);
-      this.group.add(mesh);
+      this.still.add(mesh);
     }
     this.group.add(this.terrain.group);
-    this.field = this.terrain.mesh;
     // drifting clouds
     const n = 14;
     // clouds are never seen from the game camera, only their soft shadows drifting over town
@@ -1153,11 +1186,13 @@ export class City {
       mesh: this.clouds, index: i,
     }));
     this.cloudList.forEach((c) => this.place(c));
-    this.group.add(this.clouds);
+    this.still.add(this.clouds);
   }
 
   /** Per-frame render budget: LOD by distance, drop shadows and hide what is too small to see. */
   budget(camera, holeR, lowSpec = false) {
+    for (let i = 0; i < this.unseenN; i++) this.unseen[i].visible = true; // (cullView hid them for the last frame's cameras only)
+    this.unseenN = 0;
     const K = this.lodScale ? this.lodScale(holeR) : 1; // Phase 2: distances grow with the hole (region.js)
     const near = lowSpec ? -1 : LOD_DIST[0] * K; // low-spec devices never draw LOD0
     // batched landmarks: LOD and shadows by distance like the chunks; bounds refit now and then (they spin, trains move)
@@ -1202,6 +1237,32 @@ export class City {
   }
 
   /**
+   * Hide every mesh neither the view nor (on frames that redraw it) the shadow map can see. three makes the same sphere
+   * tests, but only after walking the ~2,000 meshes once per pass; hidden ones it skips at the first check. Call it last,
+   * when both cameras are final for the frame.
+   */
+  cullView(camera, sun) {
+    camera.updateMatrixWorld();
+    _fv.setFromProjectionMatrix(_cm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem, camera.reversedDepth);
+    const sh = sun.shadow, sc = sh.camera, shadow = sun.castShadow && sh.needsUpdate;
+    if (shadow) {
+      if (sc.coordinateSystem !== camera.coordinateSystem) { this.terrain?.cull?.(null, null); return; } // (before the first shadow pass has set its camera up)
+      sun.updateMatrixWorld(); sun.target.updateMatrixWorld();
+      sh.updateMatrices(sun); // (what the shadow pass itself does first)
+      _fs.setFromProjectionMatrix(_cm.multiplyMatrices(sc.projectionMatrix, sc.matrixWorldInverse), sc.coordinateSystem, sc.reversedDepth);
+    }
+    this.terrain?.cull?.(_fv, shadow ? _fs : null);
+    const hide = (m) => { m.visible = false; this.unseen[this.unseenN++] = m; };
+    for (const m of this.meshes) {
+      const p = m.userData.proxy;
+      if (!m.frustumCulled) continue; // (whole-map groups: cullTraffic packs those)
+      const s = m.boundingSphere, lit = shadow && (m.castShadow || p?.visible) && _fs.intersectsSphere(s);
+      if (p?.visible && !lit) hide(p);
+      if (m.visible && !(lit && m.castShadow) && !_fv.intersectsSphere(s)) hide(m);
+    }
+  }
+
+  /**
    * Per-instance culling for city-wide traffic (after the shadow camera has moved this frame): each roaming group
    * draws only the members inside the view frustum, or inside the shadow frustum while its shadow stand-in casts.
    */
@@ -1229,7 +1290,7 @@ export class City {
         _sph.center.set(e.x, e.y + 1 + (e.gy || 0), e.z); // (gy: Phase 2 ground height, region.js)
         _sph.radius = c.reach;
         if (!_fv.intersectsSphere(_sph) && !(casts && _fs.intersectsSphere(_sph))) continue;
-        out.set(c.src.subarray(i * 16, i * 16 + 16), k * 16);
+        for (let a = i * 16, b = k * 16, n = 0; n < 16; n++) out[b + n] = c.src[a + n]; // (no subarray: garbage per instance)
         seeds[k++] = i;
       }
       m.count = k;
@@ -1296,7 +1357,7 @@ export class City {
         for (const i of idx) {
           const e = list[i];
           if (!e.alive || !e.s) continue;
-          out.set(c.src.subarray(i * 16, i * 16 + 16), k * 16);
+          for (let a = i * 16, b = k * 16, n = 0; n < 16; n++) out[b + n] = c.src[a + n];
           seeds[k++] = i;
         }
       }
@@ -1345,7 +1406,7 @@ export class City {
       p.userData.toyFlags = m.userData.toyFlags;
       p.visible = false;
       m.userData.proxy = p;
-      this.group.add(p);
+      this.still.add(p);
     };
     for (const m of this.meshes) if (!m.userData.ground) make(m, m.userData.geos);
   }
@@ -1703,8 +1764,7 @@ export class City {
       this.place(c);
     }
     this.collide.step(dt, holes); // upload collision corrections in the same frame
-    for (const mesh of this.dirty) mesh.instanceMatrix.needsUpdate = true;
-    this.dirty.clear();
+    this.flush();
     return eaten;
   }
 

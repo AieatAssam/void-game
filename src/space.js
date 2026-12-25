@@ -9,7 +9,7 @@ import { TIERS, K, buildTier, looseRock, rng, weight } from './space/tiers.js';
 import { holeSphere, holeHalo } from './blackhole.js';
 import { Q } from './quality.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { extraMethods } from './space/extras.js';
+import { extraMethods, RUSH } from './space/extras.js';
 import { showSpaceResults } from './space/results.js';
 import { installTouch } from './space/touch.js';
 import { botMethods } from './space/bot.js';
@@ -298,7 +298,7 @@ export class SpaceGame {
     this.hx = tier.start[0]; this.hz = tier.start[1];
     const S = this.S; S.a.value.set(...tier.sky.a); S.b.value.set(...tier.sky.b); S.k.value = tier.sky.k; S.o.value.set(seed * 1.3, tier.id * 7.1, 0); this.sky?.bake();
     this.sunAt = tier.sun === 'key' ? this.field.key : tier.sun;
-    this.phase = 'play'; this.sweepT = 0; this.tierGulps = 0; this.fuel = 0; this.combo = 0; this.comboT = 0; this.boostT = 0; this.storm = null; this.stormT = 22 + this.t * 0; this.rnd = rng(seed * 31 + tier.id); this.hrnd = rng(seed * 53 + tier.id); this.herdT = 0.25; this.herdO = { hx: 0, hz: 0, w: (b, k) => weight(b, k, tier.wexp ?? 0.65), view: 1, moves: BURST, moved: 0, reused: 0 }; this.rival = null; this.rivalT = 18 * this.k.rivalT; this.rivalHit = 0; this.hb = null; // (the human bot's clock is the tier's)
+    this.phase = 'play'; this.sweepT = 0; this.tierGulps = 0; this.fuel = 0; this.combo = 0; this.comboT = 0; this.rushT = 0; this.rushSum = 0; this.rushSaid = false; this.boostT = 0; this.storm = null; this.stormT = 22 + this.t * 0; this.rnd = rng(seed * 31 + tier.id); this.hrnd = rng(seed * 53 + tier.id); this.herdT = 0.25; this.herdO = { hx: 0, hz: 0, w: (b, k) => weight(b, k, tier.wexp ?? 0.65), view: 1, moves: BURST, moved: 0, reused: 0 }; this.rival = null; this.rivalT = 18 * this.k.rivalT; this.rivalHit = 0; this.hb = null; // (the human bot's clock is the tier's)
     this.ctx.state.tier = tier.id;
     this.rings.visible = this.bodies.some((b) => b.ring); // (no ring bodies in this tier: the ring mesh is not drawn at all)
   }
@@ -320,6 +320,9 @@ export class SpaceGame {
     camera.near = Math.max(0.5, d * 0.03); camera.far = 6000;
     camera.updateProjectionMatrix(); camera.updateMatrixWorld();
   }
+
+  /** What the bar shows, 0..1: a tier ends when enough is eaten AND the hole has swollen to it (its growth is capped), so the bar follows whichever is behind; it is never full while the tier goes on. */
+  shown() { const f = this.progress() / 0.95; return clamp01(this.tier.minTime ? Math.min(f, Math.log(this.r) / Math.log(this.tier.growth) / 0.9) : f); }
 
   /** The hole's growth target in tier units, from progress. */
   progress() { return clamp01(this.eatenW / (this.total * this.tier.goal)); }
@@ -428,7 +431,7 @@ export class SpaceGame {
     for (let i = this.chunks.length - 1; i >= 0; i--) { const c = this.chunks[i]; c.f += dt / c.T; if (c.f >= 1) this.chunks.splice(i, 1); }
     // ---- growth: r eases toward its progress target (the world is lighter the bigger the hole is)
     const f = this.progress(), tgt = Math.pow(tier.growth, f);
-    { const lr = Math.log(this.r), lt = Math.log(tgt), step = (lt - lr) * (1 - Math.exp(-dt * 2.2)); this.r = Math.exp(lr + Math.min(step, (tier.minTime ? Math.log(tier.growth) / tier.minTime : 0.45) * dt)); } // (log growth is capped: a flood of credit swells the hole over a few seconds, it does not snap)
+    { const lr = Math.log(this.r), lt = Math.log(tgt), step = (lt - lr) * (1 - Math.exp(-dt * 2.2)); this.r = Math.exp(lr + Math.min(step, (tier.minTime ? Math.log(tier.growth) / tier.minTime * (this.rushT > 0 ? RUSH.k : 1) : 0.45) * dt)); } // (log growth is capped: a flood of credit swells the hole over a few seconds, it does not snap)
     this.rT = tgt;
     state.pop = this.swallowed;
     if (qs.has('bot') && state.time > 6000 && this.phase === 'play') { this.suiteNext?.({ outcome: 'timeout', tier: this.tier.id, p: f, mut: this.mut, seed: this.seed, time: Math.round(state.time), st: this.stats }); this.phase = 'end'; state.playing = false; }
@@ -470,7 +473,7 @@ export class SpaceGame {
     if (o.model === 'void_eye' && play) { ctx.card('THE EYE CLOSES', 'IT SAW EVERYTHING'); this.eatenW += this.total * this.tier.goal * 0.02; this.spill(o, 6, ctx); }
     if (o.model === 'relic' && play) { const ks = ['magnet', 'surge', 'shield', 'nova'], k = ks[(this.rnd() * ks.length) | 0]; ctx.card('ALIEN RELIC', 'IT GAVE YOU SOMETHING'); this.takePower(k, ctx); }
     if (SPILLS[o.model]) this.spill(o, SPILLS[o.model], ctx);
-    if (o.model === 'siege_orb' && play) { ctx.card('ORB DESTROYED', 'THE GALAXY NOTICES'); this.eatenW += this.total * this.tier.goal * 0.02; this.orb = null; }
+    if (o.model === 'siege_orb' && play) { ctx.card('ORB DESTROYED', this.rush(RUSH.orb) ? 'GROWTH RUSH' : 'THE GALAXY NOTICES'); this.eatenW += this.total * this.tier.goal * 0.02; this.orb = null; }
     if (o.model === 'monolith') { this.eatenW += this.total * this.tier.goal * 0.03; ctx.card('THE MONOLITH', 'IT WAS ALWAYS GOING TO BE EATEN'); ctx.sfx.space.victory?.(); }
     if (o.b > 0.4 * this.r) ctx.state.shake = Math.max(ctx.state.shake || 0, 0.25 + 0.3 * big);
   }
@@ -496,7 +499,7 @@ export class SpaceGame {
       st.t -= dt;
       if (st.t <= 0) {
         this.storm = null; this.stormT = 35 + rnd() * 25;
-        if (st.eaten >= st.n * 0.55) { this.stats.storms++; this.eatenW += this.total * this.tier.goal * 0.015; this.flare = 1.6; ctx.card('STORM DEVOURED', `${st.eaten} rocks · bonus`); ctx.sfx.levelUp?.(); }
+        if (st.eaten >= st.n * 0.55) { this.stats.storms++; this.eatenW += this.total * this.tier.goal * 0.015; this.flare = 1.6; ctx.card('STORM DEVOURED', `${st.eaten} rocks · ${this.rush(RUSH.storm) ? 'growth rush' : 'bonus'}`); ctx.sfx.levelUp?.(); }
       }
       return;
     }
@@ -549,12 +552,12 @@ export class SpaceGame {
     R.b = Math.min(Math.max(R.b, 0.5 * r), 1.35 * r); // (it keeps pace with you: never a runaway, never a speck)
     R.hit -= dt;
     if (bigger && dp < R.b + 0.3 * r && R.hit <= 0 && !this.pw('shield')) { // it bites: a little progress lost, a shove
-      R.hit = 4; this.stats.bites++; ctx.sfx.rivalBite?.(); navigator.vibrate?.([60, 40, 90]); this.eatenW = Math.max(0, this.eatenW - this.total * this.tier.goal * 0.03 * this.k.bite);
-      const k = (3 * r) / (dp || 1); this.hx += rx * k; this.hz += rz * k; ctx.state.shake = Math.max(ctx.state.shake || 0, 0.7); ctx.hint('The rival bit you · grow bigger than it'); R.bites = (R.bites || 0) + 1; R.flee = 6; R.b *= 0.85; if (R.bites >= 2) { this.rival = null; this.rivalT = 45; ctx.card('THE RIVAL LEAVES', 'IT WILL BE BACK'); }
+      R.hit = 4; this.stats.bites++; const lost = this.endRush(); ctx.sfx.rivalBite?.(); navigator.vibrate?.([60, 40, 90]); this.eatenW = Math.max(0, this.eatenW - this.total * this.tier.goal * 0.03 * this.k.bite);
+      const k = (3 * r) / (dp || 1); this.hx += rx * k; this.hz += rz * k; ctx.state.shake = Math.max(ctx.state.shake || 0, 0.7); ctx.hint(lost ? 'The rival bit you · growth rush lost' : 'The rival bit you · grow bigger than it'); R.bites = (R.bites || 0) + 1; R.flee = 6; R.b *= 0.85; if (R.bites >= 2) { this.rival = null; this.rivalT = 45; ctx.card('THE RIVAL LEAVES', 'IT WILL BE BACK'); }
     }
     if (smaller && dp < r * 0.7) { // you eat it
       this.rival = null; this.rivalT = 55 * this.k.rivalT; this.eatenW += this.total * this.tier.goal * 0.025 * this.k.rivalPay; this.flare = 1.8; ctx.state.shake = Math.max(ctx.state.shake || 0, 0.6);
-      ctx.card('RIVAL EATEN', 'YOU ARE THE VOID'); ctx.sfx.rivalEaten?.(); navigator.vibrate?.(120); this.chain(ctx, { b: r }); this.swallowed++; this.stats.rivalsEaten++;
+      ctx.card('RIVAL EATEN', this.rush(RUSH.rival) ? 'GROWTH RUSH' : 'YOU ARE THE VOID'); ctx.sfx.rivalEaten?.(); navigator.vibrate?.(120); this.chain(ctx, { b: r }); this.swallowed++; this.stats.rivalsEaten++;
     }
   }
 
@@ -789,7 +792,7 @@ export class SpaceGame {
     const { state, hole } = ctx;
     if (state.playing === false && this.phase !== 'sweep') return;
     if ((this.hud.t -= 1) > 0) return; this.hud.t = 6;
-    const el = (id) => document.getElementById(id), tier = this.tier, f = this.progress();
+    const el = (id) => document.getElementById(id), tier = this.tier, f = this.shown();
     el('size').innerHTML = `${tier.name} · <b>${km(this.r * tier.unit)}</b> · tier ${tier.id}/${TIERS.length}`;
     el('eaten').hidden = false; el('eaten').innerHTML = `<b>${this.swallowed.toLocaleString('en')}</b> swallowed`;
     const key = this.field.key;

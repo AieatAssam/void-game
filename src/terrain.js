@@ -9,12 +9,13 @@ import {
   normalize, clamp, texture, sin, cos, abs, length, uv, positionView, cameraViewMatrix, time, select, viewportDepthTexture, cameraNear, cameraFar,
   perspectiveDepthToViewZ, screenUV, If, Discard, uniform, uniformArray,
 } from 'three/tsl';
-import { pbrCol, pbrNrm, pbrRha, waterDetail, WATER_UV_SCALE, causticDetail, CAUSTICS_ENABLED, L, triplanar, waterSlope, macro } from './pbr.js';
+import { pbrCol, pbrNrm, pbrRha, waterDetail, WATER_UV_SCALE, causticDetail, CAUSTICS_ENABLED, L, triplanar, waterSlope, macro, turfMap, TURF_TILE } from './pbr.js';
 import { positionGeometry, normalGeometry } from 'three/tsl';
 import { surfaceOn, viewScale, rimCracks, crackCol } from './surface.js';
-import { sunDir, causticDaylight } from './look.js';
+import { sunDir, causticDaylight, Fixed } from './look.js';
 import { Q } from './quality.js';
 import { MAX_HOLES } from './hole.js';
+import { SHADOW_LAYER } from './look.js';
 
 import { makeNoise, smooth } from './noise.js';
 const _wv = new THREE.Vector3();
@@ -42,6 +43,8 @@ export class Terrain {
     if (!defer) this.fields = this.layoutFields(r); // (defer: buildGen lays the fields out in slices first)
     if (region) this.prepRegion();
     this.group = new THREE.Group();
+    this.still = new Fixed(); // the land's sectors never move
+    this.group.add(this.still);
     if (!noMesh && !defer) this.build(); // (noMesh: a height probe for planning; defer: the caller runs buildGen in slices)
   }
 
@@ -532,17 +535,28 @@ export class Terrain {
     g.setIndex(new THREE.BufferAttribute(n * n > 65535 ? new Uint32Array(idx) : new Uint16Array(idx), 1));
     g.computeBoundingSphere();
     yield;
-    const mat = terrainMaterial(this.water);
+    // One material per kind of land (landKind): the full blend reads 24 scan texels a pixel, but where no rock, forest, dirt
+    // or shore can show their weights are exactly zero, so those triangles draw a shader without them. Same pixels, less work.
     // region: the hole goes everywhere, so the land needs the cut too (switched per sector like the town's ground)
-    yield;
-    this.cutMat = this.holes ? terrainMaterial(this.water, this.holes) : null;
-    this.solidMat = mat;
-    // the whole countryside as one mesh: only the grass mask pass (a single top-down render at load) draws it
-    this.mesh = new THREE.Mesh(g, mat);
-    this.mesh.userData.grassMask = terrainMaskMaterial(this.water);
+    this.solidMats = []; this.cutMats = [];
+    for (let kind = 0; kind < 3; kind++) {
+      this.solidMats.push(terrainMaterial(this.water, null, kind, !this.region));
+      yield;
+      if (this.holes) this.cutMats.push(terrainMaterial(this.water, this.holes, kind, !this.region));
+      yield;
+    }
+    // the shadow pass draws one depth-only stand-in per sector: with the land's own material it evaluated the whole
+    // colour graph for every shadow texel, only to read an alpha that is always 1
+    this.shadowMat = new THREE.MeshBasicNodeMaterial();
+    this.shadowCutMat = this.holes ? new THREE.MeshBasicNodeMaterial() : null;
+    if (this.shadowCutMat) this.shadowCutMat.maskNode = inHoles(uniformArray(this.holes.value, 'vec3')).not();
+    this.vertices = g;
     // what the game draws: the same vertices cut into sectors, each with its own index and bounds, so the camera and
     // the shadow map (which only ever see a small part of the land) frustum-cull the rest. Detail is untouched.
     this.sectors = [];
+    this.shadowSectors = [];
+    this.blocks = []; // 8 x 8 sectors each: cull() and cutHoles() rule out whole blocks before looking at a sector
+    const blockAt = new Map();
     const S = this.region ? 192 : 96, buckets = new Map();
     yield;
     for (let t = 0; t < idx.length; t += 6) {
@@ -551,25 +565,54 @@ export class Terrain {
       const mx = (pos[a0 * 3] + pos[d0 * 3]) / 2, mz = (pos[a0 * 3 + 2] + pos[d0 * 3 + 2]) / 2;
       const k = `${Math.floor(mx / S)},${Math.floor(mz / S)}`;
       let bk = buckets.get(k);
-      if (!bk) buckets.set(k, (bk = { idx: [], min: new THREE.Vector3(Infinity, Infinity, Infinity), max: new THREE.Vector3(-Infinity, -Infinity, -Infinity) }));
+      if (!bk) buckets.set(k, (bk = { idx: [[], [], []], min: new THREE.Vector3(Infinity, Infinity, Infinity), max: new THREE.Vector3(-Infinity, -Infinity, -Infinity) }));
+      const into = bk.idx[landKind(idx, t, pos, nrm, splat, this.water)];
       for (let q = 0; q < 6; q++) {
         const vi = idx[t + q];
-        bk.idx.push(vi);
+        into.push(vi);
         bk.min.min(v.set(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]));
         bk.max.max(v);
       }
     }
     for (const bk of buckets.values()) {
-      const sg = new THREE.BufferGeometry();
-      for (const name of ['position', 'normal', 'aSplat', 'aExtra']) sg.setAttribute(name, g.getAttribute(name)); // shared buffers
-      sg.setIndex(new THREE.BufferAttribute(n * n > 65535 ? new Uint32Array(bk.idx) : new Uint16Array(bk.idx), 1));
-      sg.boundingBox = new THREE.Box3(bk.min.clone(), bk.max.clone());
-      sg.boundingSphere = sg.boundingBox.getBoundingSphere(new THREE.Sphere());
-      const m = new THREE.Mesh(sg, mat);
-      m.receiveShadow = m.castShadow = true;
-      this.sectors.push(m);
-      this.group.add(m);
+      const box = new THREE.Box3(bk.min.clone(), bk.max.clone()), sphere = box.getBoundingSphere(new THREE.Sphere());
+      const part = (list, attrs) => {
+        const sg = new THREE.BufferGeometry();
+        for (const name of attrs) sg.setAttribute(name, g.getAttribute(name)); // shared buffers
+        sg.setIndex(new THREE.BufferAttribute(n * n > 65535 ? new Uint32Array(list) : new Uint16Array(list), 1));
+        sg.boundingBox = box;
+        sg.boundingSphere = sphere;
+        return sg;
+      };
+      const kb = `${Math.floor((bk.min.x + bk.max.x) / 2 / (S * 8))},${Math.floor((bk.min.z + bk.max.z) / 2 / (S * 8))}`;
+      let block = blockAt.get(kb);
+      if (!block) { blockAt.set(kb, (block = { node: new Fixed(), box: new THREE.Box3(), sphere: new THREE.Sphere(), sectors: [], cut: true })); this.blocks.push(block); this.still.add(block.node); }
+      const sector = { node: new Fixed(), sphere, lands: [], shadow: null }; // (every mesh of a sector has the same bounds)
+      block.box.union(box); block.sectors.push(sector); block.node.add(sector.node);
+      const all = bk.idx.flat();
+      // a sliver is not worth its own draw call: the next kind up draws the same picture
+      for (let kind = 0; kind < 2; kind++) if (bk.idx[kind].length < all.length * 0.15) { bk.idx[kind + 1] = bk.idx[kind + 1].concat(bk.idx[kind]); bk.idx[kind] = []; }
+      bk.idx.forEach((list, kind) => {
+        if (!list.length) return;
+        const m = new THREE.Mesh(part(list, ['position', 'normal', 'aSplat', 'aExtra']), this.solidMats[kind]);
+        m.receiveShadow = true;
+        m.userData.land = kind;
+        this.sectors.push(m);
+        sector.lands.push(m); sector.node.add(m);
+      });
+      if (!Q.software) {
+        const m = new THREE.Mesh(part(all, ['position', 'normal']), this.shadowMat);
+        m.layers.set(SHADOW_LAYER);
+        m.castShadow = true;
+        this.shadowSectors.push(m);
+        sector.shadow = m; sector.node.add(m);
+      }
     }
+    for (const b of this.blocks) for (const q of b.sectors) { // (a sector's box sphere reaches past its box)
+      const c = q.sphere.center, R = q.sphere.radius;
+      b.box.expandByPoint(v.set(c.x - R, c.y - R, c.z - R)); b.box.expandByPoint(v.set(c.x + R, c.y + R, c.z + R));
+    }
+    for (const b of this.blocks) b.box.getBoundingSphere(b.sphere);
     // water: one plane at the global level; the terrain decides where it shows
     const wg = new THREE.PlaneGeometry(3600, 3600, 1, 1).rotateX(-Math.PI / 2);
     if (this.region) wg.scale(3, 1, 3);
@@ -586,6 +629,34 @@ export class Terrain {
       if (b.min.y < this.water + 0.1 && !(b.min.x > -dry && b.max.x < dry && b.min.z > -dry && b.max.z < dry)) wetKeys.add(Math.floor((b.min.x + b.max.x) / 2 / S) * 4096 + Math.floor((b.min.z + b.max.z) / 2 / S));
     }
     this.wetInfo = { S, wetKeys, E: Math.max(-land.min.x, land.max.x, -land.min.z, land.max.z) };
+  }
+
+  /** The land under an open hole is cut (discard); everywhere else it draws without one, so tile GPUs keep hidden-surface removal. */
+  cutHoles() {
+    const open = this.holes.value.filter((h) => h.z > 0); // (most of the slots are empty)
+    const over = (sp) => {
+      for (const h of open) if ((h.x - sp.center.x) ** 2 + (h.y - sp.center.z) ** 2 < (sp.radius + h.z + 2) ** 2) return true;
+      return false;
+    };
+    for (const b of this.blocks) {
+      const cut = over(b.sphere);
+      if (!cut && !b.cut) continue; // (clear of every hole, now and at the last call)
+      b.cut = cut;
+      for (const q of b.sectors) {
+        const c = cut && over(q.sphere);
+        for (const m of q.lands) m.material = (c ? this.cutMats : this.solidMats)[m.userData.land];
+        if (q.shadow) q.shadow.material = c ? this.shadowCutMat : this.shadowMat;
+      }
+    }
+  }
+
+  /** Hide the land that neither frustum can see (City.cullView; null = not drawn this frame; no view = show everything). */
+  cull(view, shadow) {
+    const sees = (sp) => !view || view.intersectsSphere(sp) || (shadow !== null && shadow.intersectsSphere(sp));
+    for (const b of this.blocks || []) {
+      if (!(b.node.visible = sees(b.sphere))) continue;
+      for (const q of b.sectors) q.node.visible = sees(q.sphere);
+    }
   }
 
   /** Scenery placements for the city to instance: [{ name, x, y, z, rot, s }]. */
@@ -697,9 +768,9 @@ export class Terrain {
   }
 
   dispose() {
-    for (const m of this.sectors) m.geometry.dispose(); // (shared attributes: three skips ones already freed)
-    this.mesh.geometry.dispose();
-    this.mesh.material.dispose();
+    for (const m of [...this.sectors, ...this.shadowSectors]) m.geometry.dispose(); // (shared attributes: three skips ones already freed)
+    this.vertices.dispose();
+    for (const m of [...this.solidMats, ...this.cutMats, this.shadowMat, this.shadowCutMat]) m?.dispose();
     this.waterMesh.geometry.dispose();
     this.waterMesh.material.dispose();
     this.waterDepthTexture.dispose();
@@ -718,7 +789,35 @@ const planar = (pw, layer, scale) => {
   };
 };
 
-function terrainMaterial(waterLevel, holeField = null) {
+/** Is this fragment over an open hole? (holes: uniformArray of vec3(x, z, r); r 0 = closed) */
+const inHoles = (holes) => {
+  let hit = null;
+  for (let i = 0; i < MAX_HOLES; i++) {
+    const h = holes.element(i), d = positionWorld.xz.sub(h.xy), q = h.z.greaterThan(0).and(dot(d, d).lessThan(h.z.mul(h.z)));
+    hit = hit ? hit.or(q) : q;
+  }
+  return hit;
+};
+
+/**
+ * What a quad of land (6 indices from t) can show, from the same numbers terrainMaterial blends by, at their extremes:
+ * 0 open meadow (grass and flowers only), 1 no bare rock or snow, 2 anything. Each kind's shader draws the kinds below it
+ * identically, so the seams between them can't show.
+ */
+function landKind(idx, t, pos, nrm, splat, water) {
+  let meadow = true;
+  for (let q = 0; q < 6; q++) {
+    const v = idx[t + q], y = pos[v * 3 + 1], h = y - water;
+    // rock starts at slope 0.35 less up to 0.2 of noise, or 40 m up; snow at 60 m less up to 16 of noise
+    if ((1 - nrm[v * 3 + 1]) * 3.2 > 0.15 || h > 40 || y > 44) return 2;
+    if (splat[v * 4] > 0 || splat[v * 4 + 1] > 0 || splat[v * 4 + 2] > 0 || splat[v * 4 + 3] > 0 || h < 0.6) meadow = false;
+  }
+  return meadow ? 0 : 1;
+}
+
+/** kind: see landKind (2 = the full blend). turf: the close-up grass (the town's camera; the region's never comes that near). */
+function terrainMaterial(waterLevel, holeField = null, kind = 2, turf = false) {
+  const meadowOnly = kind === 0, rocky = kind === 2;
   const m = new THREE.MeshStandardNodeMaterial();
   const holes = holeField ? uniformArray(holeField.value, 'vec3') : null;
   const pw = positionWorld;
@@ -731,23 +830,30 @@ function terrainMaterial(waterLevel, holeField = null) {
   const G = planar(pw, L.grass, 0.28), Gf = lite ? G : planar(pw, L.grass, 0.045); // near + far scale kills tiling
   // mobile: one scan, tinted per layer (the same texture reads serve every layer)
   const tintOf = (P, t) => ({ c: P.c.mul(t), n: P.n, r: P.r });
-  const F = lite ? tintOf(G, vec3(0.9, 0.75, 0.6)) : planar(pw, L.forest, 0.22);
-  const D = lite ? tintOf(G, vec3(1.25, 0.85, 0.55)) : planar(pw, L.dirt, 0.3);
-  const S = lite ? tintOf(G, vec3(1.5, 1.3, 1.0)) : planar(pw, L.shore, 0.25);
-  const R = triplanar(pw, nW, int(L.rock), float(0.09));
+  // (the kinds that can't show a layer never sample it)
+  const F = lite || meadowOnly ? tintOf(G, vec3(0.9, 0.75, 0.6)) : planar(pw, L.forest, 0.22);
+  const D = lite || meadowOnly ? tintOf(G, vec3(0.41, 0.47, 0.51)) : planar(pw, L.dirt, 0.3);
+  const S = lite || meadowOnly ? tintOf(G, vec3(1.5, 1.3, 1.0)) : planar(pw, L.shore, 0.25);
+  const R = rocky ? triplanar(pw, nW, int(L.rock), float(0.09)) : null;
   const cropId = sp.y.mul(4).sub(1).round();
   const field = sp.y.greaterThan(0.1);
   const h = pw.y.sub(waterLevel);
   // splat weights, then height-blend using each scan's relief so edges look natural (stones poke through grass)
-  const wRock = smoothstep(0.35, 0.75, slope.add(macro(pw, 0.02).sub(0.5).mul(0.4))).add(smoothstep(40, 90, h).mul(0.6));
+  const wRock = !rocky ? float(0) : smoothstep(0.35, 0.75, slope.add(macro(pw, 0.02).sub(0.5).mul(0.4))).add(smoothstep(40, 90, h).mul(0.6));
   const wShore = sp.w.mul(float(1).sub(wRock));
   const wForest = sp.x.mul(float(1).sub(wRock));
   const wDirt = sp.z.mul(0.8).add(field.and(cropId.equal(1)).select(1, 0)).mul(float(1).sub(wRock)); // ploughed field
   const wGrass = max(float(1).sub(wRock).sub(wShore).sub(wForest).sub(wDirt), 0.02);
   const hb = (wgt, ht) => pow(wgt.mul(ht.add(0.6)), 4);
-  const bG = hb(wGrass, G.r.y), bF = hb(wForest, F.r.y), bD = hb(wDirt, D.r.y), bS = hb(wShore, S.r.y), bR = hb(wRock, R.height.add(0.2));
+  const bG = hb(wGrass, G.r.y), bF = hb(wForest, F.r.y), bD = hb(wDirt, D.r.y), bS = hb(wShore, S.r.y), bR = rocky ? hb(wRock, R.height.add(0.2)) : float(0);
   const sum = bG.add(bF).add(bD).add(bS).add(bR).add(1e-5);
-  const blend = (a, b, c, d, e) => a.mul(bG).add(b.mul(bF)).add(c.mul(bD)).add(d.mul(bS)).add(e.mul(bR)).div(sum);
+  const blend = (a, b, c, d, e) => {
+    if (meadowOnly) return a;
+    const land = a.mul(bG).add(b.mul(bF)).add(c.mul(bD)).add(d.mul(bS));
+    return (rocky ? land.add(e().mul(bR)) : land).div(sum);
+  };
+  // tufts of grass (pbr.js turfMap): their brightness, straw and bump, gone by 75 m, where a tuft is smaller than a pixel
+  const T = turf ? texture(turfMap, pw.xz.div(TURF_TILE)) : null, turfK = turf ? float(1).sub(smoothstep(35, 75, dist)).mul(surfaceOn) : null;
 
   m.colorNode = Fn(() => {
     if (holes) {
@@ -766,25 +872,30 @@ function terrainMaterial(waterLevel, holeField = null) {
     const ex = attribute('aExtra', 'vec2');
     const wet = ex.x; // + hollow, - crest
     const meadow2 = mix(meadow, vec3(0.035, 0.1, 0.02), smoothstep(0.0, 0.8, wet).mul(0.7)).mul(mix(1, 1.25, float(1).sub(smoothstep(-0.8, 0, wet))));
-    let gcol = mix(meadow2.mul(gl), gscan.mul(0.8), 0.2).toVar();
+    const gcol = mix(meadow2.mul(gl), gscan.mul(0.8), 0.2).toVar();
+    if (turf) gcol.assign(mix(gcol.mul(mix(1, T.b.mul(2), turfK)), vec3(0.32, 0.3, 0.15), T.a.mul(turfK).mul(0.6)));
     // wildflower drifts: specks of white, yellow and violet in the meadow texture
     const fl = smoothstep(0.2, 1.0, ex.y).mul(smoothstep(0.62, 0.8, G.r.y));
     const flc = select(macro(pw, 1.7).greaterThan(0.55), vec3(0.8, 0.72, 0.2), select(macro(pw, 2.3).greaterThan(0.5), vec3(0.75, 0.75, 0.8), vec3(0.45, 0.3, 0.6)));
     gcol.assign(mix(gcol, flc, fl.mul(0.8)));
-    let col = blend(gcol, F.c.mul(vec3(0.45, 0.5, 0.36)), D.c, S.c, R.col).toVar();
+    let col = blend(gcol, F.c.mul(vec3(0.45, 0.5, 0.36)), D.c, S.c, () => R.col).toVar();
     // crops: wheat stripes (gold), young green rows, fallow; rows follow the field
     const rows = sin(pw.x.add(pw.z.mul(0.37)).mul(5.5)).mul(0.5).add(0.5);
     const wheat = mix(vec3(0.38, 0.28, 0.1), vec3(0.62, 0.48, 0.2), rows.mul(0.6).add(macro(pw, 0.2).mul(0.4)));
     const young = mix(vec3(0.07, 0.12, 0.03), vec3(0.16, 0.26, 0.06), rows);
     const fallow = mix(vec3(0.3, 0.3, 0.12), vec3(0.22, 0.26, 0.1), rows);
     const crop = select(cropId.equal(0), col, select(cropId.equal(1), col.mul(rows.mul(0.35).add(0.75)), select(cropId.equal(2), wheat, select(cropId.equal(3), young, fallow))));
-    col.assign(select(field, mix(col, crop, 0.85), col));
-    // wet dark band at the waterline, macro brightness breakup
-    col.mulAssign(mix(1, 0.55, float(1).sub(smoothstep(0.0, 0.6, h))));
+    if (!meadowOnly) {
+      col.assign(select(field, mix(col, crop, 0.85), col));
+      col.mulAssign(mix(1, 0.55, float(1).sub(smoothstep(0.0, 0.6, h)))); // wet dark band at the waterline
+    }
+    // macro brightness breakup
     col.mulAssign(mix(0.85, 1.12, macro(pw, 0.03)));
     // snow on the high peaks past the region's edge (drifts, thinner on steep faces)
-    const snow = smoothstep(60, 80, pw.y.add(macro(pw, 0.02).mul(16))).mul(float(1).sub(smoothstep(0.5, 0.85, slope)));
-    col.assign(mix(col, vec3(0.82, 0.85, 0.9).mul(mix(0.92, 1.05, macro(pw, 0.3))), snow));
+    if (rocky) {
+      const snow = smoothstep(60, 80, pw.y.add(macro(pw, 0.02).mul(16))).mul(float(1).sub(smoothstep(0.5, 0.85, slope)));
+      col.assign(mix(col, vec3(0.82, 0.85, 0.9).mul(mix(0.92, 1.05, macro(pw, 0.3))), snow));
+    }
     col.assign(mix(col, crackCol, rimCracks(pw).mul(0.85)));
     if (CAUSTICS_ENABLED) {
       const submerged = float(waterLevel).sub(pw.y);
@@ -798,10 +909,10 @@ function terrainMaterial(waterLevel, holeField = null) {
     return vec4(col, 1);
   })();
   // vegetation and soil are near-perfectly rough; only wet banks and bare rock get any sheen
-  const rough = blend(G.r.x.mul(0.1).add(0.9), F.r.x.mul(0.1).add(0.88), D.r.x.mul(0.2).add(0.8), S.r.x.mul(0.4).add(0.55), R.rough.mul(0.35).add(0.6));
-  m.roughnessNode = clamp(mix(rough, 0.3, float(1).sub(smoothstep(0.0, 0.5, h))), 0.25, 1);
+  const rough = blend(G.r.x.mul(0.1).add(0.9), F.r.x.mul(0.1).add(0.88), D.r.x.mul(0.2).add(0.8), S.r.x.mul(0.4).add(0.55), () => R.rough.mul(0.35).add(0.6));
+  m.roughnessNode = meadowOnly ? rough : clamp(mix(rough, 0.3, float(1).sub(smoothstep(0.0, 0.5, h))), 0.25, 1);
   m.metalnessNode = float(0);
-  const ao = blend(G.r.z, F.r.z, D.r.z, S.r.z, R.ao);
+  const ao = blend(G.r.z, F.r.z, D.r.z, S.r.z, () => R.ao);
   m.aoNode = mix(float(1), ao, fade);
   // relief: planar layers share the XZ basis; rock brings its own triplanar gradient
   m.normalNode = Fn(() => {
@@ -811,22 +922,12 @@ function terrainMaterial(waterLevel, holeField = null) {
     const dx = pw.dFdx(), dy = pw.dFdy();
     const gX = r1.mul(dx.x).add(r2.mul(dy.x)).mul(kk), gZ = r1.mul(dx.z).add(r2.mul(dy.z)).mul(kk);
     const sl = (t) => t.xy.div(max(t.z, 0.25)).negate();
-    const flat = sl(G.n).mul(bG).add(sl(F.n).mul(bF)).add(sl(D.n).mul(bD)).add(sl(S.n).mul(bS)).div(sum);
-    const grad = gX.mul(flat.x).add(gZ.mul(flat.y)).add(R.grad.mul(bR.div(sum)));
+    const grass = turf ? sl(G.n).add(T.rg.mul(2).sub(1).mul(turfK)) : sl(G.n);
+    const flat = meadowOnly ? grass : grass.mul(bG).add(sl(F.n).mul(bF)).add(sl(D.n).mul(bD)).add(sl(S.n).mul(bS)).div(sum);
+    const land = gX.mul(flat.x).add(gZ.mul(flat.y));
+    const grad = rocky ? land.add(R.grad.mul(bR.div(sum))) : land;
     return normalize(n.sub(grad.mul(fade)));
   })();
-  return m;
-}
-
-function terrainMaskMaterial(waterLevel) {
-  const m = new THREE.MeshBasicNodeMaterial({ fog: false });
-  const sp = attribute('aSplat', 'vec4');
-  const slope = clamp(float(1).sub(normalWorldGeometry.y).mul(3.2), 0, 1);
-  const grassy = float(1).sub(smoothstep(0.25, 0.5, slope)).mul(float(1).sub(sp.x.mul(0.7))).mul(float(1).sub(sp.z))
-    .mul(float(1).sub(sp.w)).mul(sp.y.greaterThan(0.1).select(0, 1)).mul(smoothstep(0.3, 0.8, positionWorld.y.sub(waterLevel)));
-  const ex = attribute('aExtra', 'vec2');
-  const dry = clamp(smoothstep(0.5, 0.85, macro(positionWorld, 0.011)).mul(0.6).add(float(1).sub(smoothstep(-0.8, 0, ex.x)).mul(0.5)).sub(smoothstep(0, 0.8, ex.x).mul(0.4)), 0, 1);
-  m.colorNode = vec4(grassy.mul(0.85), positionWorld.y, 1, dry);
   return m;
 }
 

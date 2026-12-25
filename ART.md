@@ -11,6 +11,16 @@ Warm toy world vs cold void is the core visual contrast. Every asset must serve 
 - Readable silhouette from the 55° top-down game camera. Detail goes on top surfaces and edges first.
 - Smooth shading + weighted normals so bevels catch light like painted wood.
 
+- **Detail is painted, not stuck on.** Windows, stripes, sills, checkers and wheel spokes are *faces* of one shell coloured to a
+  swatch (`loft`, `shell_x`, `shell_z`, `toy_wheel` in `blender/kit.py`), not thin boxes laid on the paint. A part under ~4 cm is
+  about a pixel at game distance: chrome slivers flicker between sky and road and read as a ragged row of dark dots, and tiny loose
+  parts (tread blocks, bolts, spokes) outlive the body when a LOD is decimated.
+  (A thinner dotted line that remains on edge-on vehicle panels is the clearcoat in `src/surface.js`, not the mesh.)
+- **Judge LOD1, not LOD0**: past 15 m, on moving traffic and on the whole low tier that is the model. `gallery.html?packs&lod=1` (or `2`) shows it.
+  Big flat faces next to a multi-step bevel smear their shading when decimated: use `seg=1` bevels on small parts, build
+  light and ask for a gentler ratio (`lod=[0.5, 0.36]` in `finish()`).
+- `steel` shows a tread-plate scan on upward faces: never use it for a roof rack, a bird or anything soft.
+
 ## Palette
 One shared material for the whole game: a 8×6 swatch **palette atlas** (`palette.png`) + matching
 emissive and roughness/metalness (ORM) atlases. Faces UV-map to swatch centers. 1 mesh = 1 draw call, instancing-friendly.
@@ -99,10 +109,9 @@ Objects still darken over their bottom 0.7 m (grounding) and sit on soft contact
 - **Trees and bushes** (`src/vegetation.js`): grown procedurally — tapered bark tubes with root flare, branches, and lobed crowns
   of leaf-cluster cards (composited from scanned leaves) with canopy-shaped normals, per-card occlusion and back-lit translucency.
   Three variants x three LODs per species; the game keeps each model's size (tier/height).
-- **Grass** (`src/grass.js`): a top-down mask pass records where grass grows, the ground height and how wild it is; blades are
-  fully procedural (hashed from the instance index in camera-snapped patches). Short lawns in town, tall meadow outside.
-- **Wind**: one travelling-gust field bends trunks, flutters leaves and waves the grass; the hole makes everything near it thrash,
-  and grass leans into its suction.
+- **Grass** is texture, not geometry: lawns are the grass scan with a stronger bump, and the meadow round the town adds a small
+  baked tile of grass tufts (`turfMap` in `src/pbr.js`: slope, brightness, dry straw) that fades out with distance.
+- **Wind**: one travelling-gust field bends trunks, and flutters leaves; the hole makes everything near it thrash.
 
 ## Lighting and post
 Physical (Preetham) sky; the IBL is the same sky PMREM-filtered per time of day. Sun shadows are 4096² PCF, snapped to texels.
@@ -111,12 +120,17 @@ light shafts (golden hour + dusk, high tier: sky and hot pixels radially blurred
 ACES filmic -> S-curve -> per-time-of-day 3D LUT (split toning, saturation, contrast) -> SMAA -> vignette, fringe, grain.
 Each time of day meters its own exposure, like a camera. AgX was compared with ACES per preset: it greys the saturated toy
 paint in the brights, so ACES stays and the LUTs carry the look.
-High tier also gets parallax occlusion on flat ground (10 steps), a curvature cavity term on props, and window interiors;
+High tier also gets a curvature cavity term on props, and window interiors;
 props get a small per-instance warm/cool and value jitter so repeats aren't clones.
 
 ## Time of day
 Four presets (morning, noon, golden, dusk) drive sun angle/colour, hemisphere light, sky dome, fog and
 window/lamp glow (emissive intensity). Dusk is the "cosy" preset: windows and lamps glow strongly.
+
+### Vehicles
+`car()` builds the whole car family (car, car_b, car_c, taxi, police_car, mayor_limo, classic_car, supercar) from two lofted shells
+at 4-5k tris; LOD1 is ~2.3k and LOD2 ~1.7k with windows and stripes intact. Bus, ice-cream van, cement truck and army truck use the same shells.
+Blender runs re-encode `public/palette*.png` (same colours, new bytes): restore them after a rebuild, or build in a copy.
 
 ## Metadata (custom props → glTF extras)
 Every exported root object carries: `tier` (footprint radius, m), `mass` (growth value),

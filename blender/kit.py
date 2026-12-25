@@ -1,5 +1,6 @@
 """Composite parts shared by several assets (wheels, vehicles, windows, trees)."""
 from lib import *
+from lib import _obj
 
 
 def wheel(name, r, w, x, y, z=None, tire='ink', hub='chrome', detail=True):
@@ -31,15 +32,93 @@ def wheels(L, W, r, w, xs=None, tire='ink', hub='chrome', detail=True):
     return out
 
 
-def rim(name, r, w, x, y, z, side):
-    """Five-spoke chrome rim face for a wheel at (x, y, z); side = +1/-1 (outer face direction)."""
-    out = [cyl(name + 'disc', r * 0.62, 0.02, loc=(x, y + side * w * 0.55, z), color='gloss_black', rot=(math.pi / 2, 0, 0), seg=20, bev=0)]
-    for k in range(5):
-        a = k * 2 * math.pi / 5
-        out.append(box(f'{name}sp{k}', (0.05, 0.03, r * 0.56), loc=(x + math.cos(a) * r * 0.28, y + side * w * 0.58, z + math.sin(a) * r * 0.28),
-                       color='chrome', bev=0.01, seg=1, rot=(0, -a + math.pi / 2, 0)))
-    out.append(torus(name + 'lip', r * 0.6, 0.025, loc=(x, y + side * w * 0.56, z), color='chrome', seg=24, rseg=6, rot=(math.pi / 2, 0, 0)))
-    return out
+def toy_wheel(name, r, w, x, y, z=None, tire='ink', hub='pearl', cap='steel', spokes=5, whitewall=None, seg=20):
+    """Die-cast toy wheel, one closed lathe per wheel: fat rounded tyre and a dished hub whose spokes are *painted* faces.
+    Nothing loose sits on it (tread blocks, bolts and spoke boxes are the parts that outlive the body when a LOD is
+    decimated and turn into rows of black dots). Axle along Y, outer face away from the centreline."""
+    z = r if z is None else z
+    side = 1 if y >= 0 else -1
+    n = 4 * spokes if spokes else seg
+    h = w / 2
+    prof = [(0, -h * 0.8), (r * 0.8, -h), (r * 0.96, -h * 0.72), (r, -h * 0.3), (r, h * 0.35), (r * 0.95, h * 0.78),
+            (r * 0.84, h), (r * 0.7, h * 0.98), (r * 0.64, h * 0.78), (r * 0.3, h * 0.72), (r * 0.24, h * 0.98), (0, h * 1.04)]
+    bm = bmesh.new()
+    rings = [[bm.verts.new((rr * math.cos(2 * math.pi * i / n), rr * math.sin(2 * math.pi * i / n), zz)) for i in range(n)] if rr
+             else [bm.verts.new((0, 0, zz))] for rr, zz in prof]
+    cols = []
+    for k, (p, q_) in enumerate(zip(rings, rings[1:])):
+        for i in range(n):
+            j = (i + 1) % n
+            if len(p) == 1:
+                f = (p[0], q_[j], q_[i])
+            elif len(q_) == 1:
+                f = (p[i], p[j], q_[0])
+            else:
+                f = (p[i], p[j], q_[j], q_[i])
+            bm.faces.new(f)
+            c = tire if k < 6 else hub if k == 7 else cap if k >= 9 else (tire if spokes and i % 4 == 3 else hub)
+            cols.append((whitewall or tire) if k == 6 else c)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    ob = _obj(name, bm, None, (x, y, z), (-side * math.pi / 2, 0, 0))
+    return [paint_list(ob, cols)]
+
+
+def paint_list(ob, cols):
+    """Colour each face from a list (faces in build order): flush colour bands, no extra geometry."""
+    uv = ob.data.uv_layers.get('UVMap') or ob.data.uv_layers.new(name='UVMap')
+    for p, c in zip(ob.data.polygons, cols):
+        u = uv_of(c)
+        for li in p.loop_indices:
+            uv.data[li].uv = u
+    return ob
+
+
+def loft(name, rings, color_fn, caps=('ink', 'ink')):
+    """Skin a list of equal-length closed rings [(x, y, z)...]. color_fn(i, j) -> swatch of the quad between ring i and
+    i+1, segment j. One watertight shell with painted zones, so LODs keep the silhouette and the colours together."""
+    bm = bmesh.new()
+    vs = [[bm.verts.new(v) for v in r] for r in rings]
+    n, cols = len(rings[0]), []
+    for i in range(len(rings) - 1):
+        for j in range(n):
+            bm.faces.new((vs[i][j], vs[i][(j + 1) % n], vs[i + 1][(j + 1) % n], vs[i + 1][j]))
+            cols.append(color_fn(i, j))
+    for ring, c in ((vs[0], caps[0]), (vs[-1], caps[1])):
+        if c:
+            bm.faces.new(ring)
+            cols.append(c)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return paint_list(_obj(name, bm, None, (0, 0, 0), (0, 0, 0)), cols)
+
+
+def shell_x(name, x0, x1, prof, skin, cuts=(), rnd=0.2, caps=('ink', 'ink'), bulge=None):
+    """Rounded coach body, a loft along x. prof: half section [(y, z)...] from the bottom centre-side up to the top; the
+    last point sits on the centreline. skin(x, k) -> swatch for segment k at x. rnd: end rounding radius.
+    bulge(x) -> extra half-width (canvas ribs)."""
+    ends = [(0, 1.0), (0.07, 0.62), (0.29, 0.29), (0.62, 0.07), (1.0, 0.0)]
+    xs = sorted([(x0 + rnd * a, b) for a, b in ends] + [(x1 - rnd * a, b) for a, b in ends] + [(x, 0) for x in cuts if x0 + rnd < x < x1 - rnd])
+    zlo, zhi = min(z for _, z in prof), max(z for _, z in prof)
+    rings = []
+    for x, k in xs:
+        i, g = rnd * k, bulge(x) if bulge else 0
+        half = [(max(0.0, y - i + g) if y else 0, min(max(z, zlo + i), zhi - i) + (g if z > zlo + 0.2 else 0)) for y, z in prof]
+        rings.append([(x, y, z) for y, z in half] + [(x, -y, z) for y, z in reversed(half[:-1])])
+    n, h = len(rings[0]), len(prof) - 1
+    return loft(name, rings, lambda i, j: 'ink' if j == n - 1 else skin((xs[i][0] + xs[i + 1][0]) / 2, j if j < h else n - 2 - j), caps=caps)
+
+
+def shell_z(name, levels, skin, xm=None, corner=0.17, caps=(None, 'cream')):
+    """Cab or greenhouse, a loft up z. levels: [(z, x_rear, x_front, half_width)...]. skin(i, k) -> swatch between level i and
+    i+1; k = 0 front, 1-3 front corner, 4 front side pane, 5 pillar, 6 rear side pane, 7-9 rear corner, 10 back."""
+    d, c = corner, corner * 0.44
+    rings = []
+    for z, a, b, w in levels:
+        e = (a + b) / 2 if xm is None else xm
+        half = [(b, 0), (b, w - d), (b - 0.12 * d, w - c), (b - c, w - 0.12 * d), (b - d, w), (e + 0.05, w), (e - 0.05, w), (a + d, w),
+                (a + c, w - 0.12 * d), (a + 0.12 * d, w - c), (a, w - d), (a, 0)]
+        rings.append([(x, y, z) for x, y in half + [(x, -y) for x, y in reversed(half[1:-1])]])
+    n = len(rings[0])
+    return loft(name, rings, lambda i, j: skin(i, j if j < 11 else n - 1 - j), caps=caps)
 
 
 def car_top(H=0.62, ch=0.6, r=0.42):
@@ -47,73 +126,89 @@ def car_top(H=0.62, ch=0.6, r=0.42):
     return r * 0.7 + H + ch
 
 
-def car(L, W, body, roof=None, glass='glass', cabin=0.52, cabin_x=-0.15, H=0.62, ch=0.6, r=0.42):
-    """AAA toy car: bevelled body with shoulder crease, sloped cabin shell, tinted glass panes with pillars,
-    chrome bezels, LED DRLs, taillight clusters, five-spoke rims, mirrors, exhaust. Returns parts."""
-    z0 = r * 0.7
-    roof = roof or body
-    zb, zt = z0 + H - 0.04, z0 + H + ch
+def car(L, W, body, roof=None, glass='glass', cabin=0.52, cabin_x=-0.15, H=0.62, ch=0.6, r=0.42, trim='pearl', sill='ink',
+        hub='pearl', cap=None, whitewall=None, side=None, deck=None, cuts=(), deck_y=(), mirror=None, tyre=None, nose=0.05, rake=None):
+    """Toy car. The body is one lofted shell (tucked nose and tail, fat fenders, waisted doors) and the greenhouse another;
+    windows, sills, stripes and checkers are painted faces, never slivers sitting on the paint: anything thinner than
+    ~4 cm is about a pixel at game distance and flickers into dark dots.
+      side(x, k) -> swatch or None: door faces, k = 0 lower / 1 upper band. deck(x, y) -> swatch or None: bonnet and boot.
+      cuts / deck_y: extra x stations / deck lines to paint against. tyre: tyre radius if it isn't r. nose: how far the bonnet drops. rake: windscreen / rear
+      glass slope in metres. Returns parts."""
+    z0, roof = r * 0.7, roof or body
+    zd, wx = z0 + H, L * 0.32
     xf, xr = L * (cabin_x + cabin / 2), L * (cabin_x - cabin / 2)
-    rake_f, rake_r = ch * 0.75, ch * 0.45
-    wb, wt = W * 0.43, W * 0.36
-    cab = mesh('cabin', [(xr, -wb, zb), (xf, -wb, zb), (xf - rake_f, -wt, zt), (xr + rake_r, -wt, zt),
-                         (xr, wb, zb), (xf, wb, zb), (xf - rake_f, wt, zt), (xr + rake_r, wt, zt)],
-               [(0, 1, 2, 3), (5, 4, 7, 6), (1, 5, 6, 2), (4, 0, 3, 7), (3, 2, 6, 7), (0, 4, 5, 1)], roof)
-    bevel(cab, 0.07, 3)
-    p = [box('body', (L, W, H), loc=(0, 0, z0 + H / 2), color=body, bev=0.2, seg=4),
-         cab,
-         box('crease', (L * 0.9, W + 0.02, 0.035), loc=(0, 0, z0 + H * 0.78), color=body, bev=0.015, seg=1),
-         box('bump_f', (0.22, W * 0.96, 0.26), loc=(L / 2, 0, z0 + 0.14), color='chrome', bev=0.09),
-         box('bump_r', (0.22, W * 0.96, 0.26), loc=(-L / 2, 0, z0 + 0.14), color='chrome', bev=0.09),
-         box('grille', (0.06, W * 0.42, H * 0.36), loc=(L / 2 + 0.01, 0, z0 + H * 0.5), color='chrome', bev=0.02),
-         cyl('exhaust', 0.05, 0.18, loc=(-L / 2 - 0.02, -W * 0.3, z0 + 0.08), color='chrome', rot=(0, -math.pi / 2, 0), seg=12, bev=0.01),
-         cyl('antenna', 0.008, 0.45, loc=(xr + 0.2, wt - 0.1, zt - 0.02), color='ink', seg=6, bev=0)]
-    for i in range(4):
-        p.append(box(f'slot{i}', (0.07, W * 0.38, 0.025), loc=(L / 2 + 0.02, 0, z0 + H * 0.38 + i * 0.07), color='ink', bev=0, seg=1))
-    # A single open quad has no volume for Blender's normal recalculation.
-    # Every pane slopes inward at the top, so its exterior normal points up.
-    def pane(name, verts):
-        ob = mesh(name, verts, [(0, 1, 2, 3)], glass)
-        if ob.data.polygons[0].normal.z < 0:
-            ob.data.flip_normals()
-        return ob
 
-    # Interpolate each pane on the tapered cabin, with a small outward
-    # offset. The old vertical side panes disappeared into the shell at the top.
-    for name, x, rake, side in [('wind', xf, -rake_f, 1), ('rear', xr, rake_r, -1)]:
-        verts = []
-        for t, sign in [(0.1, -1), (0.1, 1), (0.9, 1), (0.9, -1)]:
-            verts.append((x + rake * t + side * 0.014, sign * (wb + (wt - wb) * t - 0.085), zb + (zt - zb) * t))
-        p.append(pane(name, verts))
+    # ---- body: rounded ring sections along x
+    ends = [(0, 0.17, 0.17), (0.045, 0.085, 0.09), (0.13, 0.03, 0.035), (0.27, 0.0, 0.0)]  # (inset x, y, z) of the nose rounding
+    xs = [(-L / 2 + d, a, b) for d, a, b in ends] + [(L / 2 - d, a, b) for d, a, b in ends]
+    for x in (*cuts, -wx - r, -wx, -wx + r * 1.25, 0, wx - r * 1.25, wx):
+        if all(abs(x - s[0]) > 0.035 for s in xs):
+            xs.append((x, 0.0, 0.0))
+    xs.sort()
+    dy = sorted(deck_y, reverse=True)
+    rings = []
+    for x, iy, iz in xs:
+        waist = 0.05 * max(0.0, 1 - (x / (wx - r * 0.4)) ** 2)  # doors tuck in between the fenders
+        w, zt = W / 2 - iy - waist, zd - iz - nose * max(0.0, (x - xf) / (L / 2 - xf)) ** 1.5
+        zb = z0 + iz * 0.8
+        h = zt - zb
+        half = [(w - 0.16, zb), (w - 0.03, zb + 0.03), (w, zb + h * 0.2), (w, zb + h * 0.46), (w - 0.012, zb + h * 0.72),
+                (w - 0.055, zt - 0.05), (w - 0.14, zt)] + [(min(y, w - 0.2), zt + 0.012) for y in dy] + [(0, zt + 0.02)]
+        rings.append([(x, y, z) for y, z in half] + [(x, -y, z) for y, z in reversed(half[:-1])])
+    m, nh = len(rings[0]), 7 + len(dy)
+
+    def skin(i, j):
+        x = (xs[i][0] + xs[i + 1][0]) / 2
+        k = j if j < nh else m - 2 - j if j < m - 1 else -1  # mirrored segment index
+        if k in (-1, 0):
+            return 'ink'
+        if k == 1:
+            return sill
+        if k in (2, 3):
+            return (side and side(x, k - 2)) or body
+        if k >= 6:
+            ys = [W / 2 - 0.14, *dy, 0]
+            return (deck and deck(x, (ys[k - 6] + ys[k - 5]) / 2)) or body
+        return body
+    p = [loft('body', rings, skin, caps=(body, body))]
+
+    # ---- greenhouse: rings go round the cabin, bottom to top; glass is the faces between the pillars
+    wb, wt = W * 0.43, W * 0.36
+    rake_f, rake_r = rake or (ch * 0.58, ch * 0.45)  # (steeper than the 55 deg camera: a pane seen edge-on is a dotted line)
     xm = (xf + xr) / 2 - 0.05
-    for sgn in (-1, 1):
-        for front in (False, True):
-            verts = []
-            for t, right in [(0.12, False), (0.12, True), (0.87, True), (0.87, False)]:
-                left, end = (xm + 0.04, xf - rake_f * t - 0.09) if front else (xr + rake_r * t + 0.09, xm - 0.04)
-                verts.append((end if right else left, sgn * (wb + (wt - wb) * t + 0.014), zb + (zt - zb) * t))
-            p.append(pane(f'side{sgn}{front}', verts))
-        p.append(box('beltline', (xf - xr, 0.035, 0.035), loc=((xf + xr) / 2, sgn * wb, zb + 0.05), color='chrome', bev=0))
-        # mirrors, door handles, lights
-        p += [box(f'mstalk{sgn}', (0.06, 0.14, 0.04), loc=(xf - 0.12, sgn * (W / 2 + 0.05), z0 + H + 0.04), color='ink', bev=0.01, seg=1),
-              box(f'mirror{sgn}', (0.14, 0.12, 0.1), loc=(xf - 0.12, sgn * (W / 2 + 0.13), z0 + H + 0.1), color=body, bev=0.03),
-              box(f'mglass{sgn}', (0.02, 0.1, 0.07), loc=(xf - 0.2, sgn * (W / 2 + 0.13), z0 + H + 0.1), color='chrome', bev=0.005, seg=1),
-              box(f'handle{sgn}', (0.16, 0.03, 0.04), loc=(xm + 0.2, sgn * (W / 2 + 0.01), z0 + H * 0.72), color='chrome', bev=0.01, seg=1),
-              box(f'handle2{sgn}', (0.16, 0.03, 0.04), loc=(xm - 0.55, sgn * (W / 2 + 0.01), z0 + H * 0.72), color='chrome', bev=0.01, seg=1),
-              box(f'seam{sgn}', (0.02, 0.02, H * 0.8), loc=(xm, sgn * (W / 2 + 0.004), z0 + H * 0.55), color='ink', bev=0, seg=1),
-              box(f'trim{sgn}', (L * 0.86, 0.03, 0.05), loc=(0, sgn * (W / 2 + 0.005), z0 + H * 0.3), color='chrome', bev=0.012, seg=1),
-              cyl(f'hl{sgn}', 0.14, 0.08, loc=(L / 2 - 0.02, sgn * W * 0.32, z0 + H * 0.62), color='glow', rot=(0, math.pi / 2, 0), seg=16, bev=0.02),
-              torus(f'hlr{sgn}', 0.15, 0.025, loc=(L / 2 + 0.05, sgn * W * 0.32, z0 + H * 0.62), color='chrome', seg=20, rseg=6, rot=(0, math.pi / 2, 0)),
-              box(f'drl{sgn}', (0.03, 0.22, 0.03), loc=(L / 2 + 0.03, sgn * W * 0.32, z0 + H * 0.42), color='glow_white', bev=0.008, seg=1),
-              box(f'tl{sgn}', (0.06, 0.34, 0.12), loc=(-L / 2, sgn * W * 0.33, z0 + H * 0.68), color='siren_red', bev=0.02),
-              box(f'rev{sgn}', (0.065, 0.1, 0.08), loc=(-L / 2, sgn * W * 0.2, z0 + H * 0.68), color='glow_white', bev=0.015, seg=1)]
-        for x in (L * 0.32, -L * 0.32):
-            p.append(torus(f'arch{sgn}{x}', r * 1.12, 0.07, loc=(x, sgn * (W / 2 - 0.02), r), color=body, seg=24, rseg=8, rot=(math.pi / 2, 0, 0), arc=(0.15, math.pi - 0.15)))  # half ring above the axle only
-            p += rim(f'rim{sgn}{x}', r, 0.34, x, sgn * (W / 2 - 0.34 * 0.35), r, sgn)
-    for sx in (1, -1):
-        p.append(box(f'plate{sx}', (0.03, 0.44, 0.14), loc=(sx * (L / 2 + 0.12), 0, z0 + 0.14), color='white', bev=0.01))
-        p.append(box(f'platetxt{sx}', (0.035, 0.3, 0.04), loc=(sx * (L / 2 + 0.125), 0, z0 + 0.14), color='navy', bev=0, seg=1))
-    return p + wheels(L, W, r, 0.34, detail=False)
+
+    def outline(t, grow=0.0):
+        a, b, w = xr + rake_r * t - grow, xf - rake_f * t + grow, wb + (wt - wb) * t + grow
+        c, d = 0.075, 0.17
+        e = xm + 0.12 * t
+        half = [(b, 0), (b, w - d), (b - 0.02, w - c), (b - c, w - 0.02), (b - d, w), (e + 0.05, w), (e - 0.05, w), (a + d, w),
+                (a + c, w - 0.02), (a + 0.02, w - c), (a, w - d), (a, 0)]
+        return half + [(x, -y) for x, y in reversed(half[1:-1])]
+    zb = zd - 0.05
+    cab = []
+    for t, grow in ((0.0, 0.0), (0.16, 0.0), (0.84, 0.0), (0.93, 0.012), (0.985, -0.03), (1.0, -0.12)):
+        cab.append([(x, y, zb + (zd + ch - zb) * t) for x, y in outline(t, grow)])
+    n = len(cab[0])
+    p.append(loft('cabin', cab, lambda i, j: glass if i == 1 and (j if j < 11 else n - 1 - j) in (0, 4, 6, 10) else roof, caps=(None, roof)))
+
+    # ---- fat trims: one bumper each end, grille, lamps, mirrors, handles
+    for s in (1, -1):
+        p += [box(f'bump{s}', (0.24, W * 0.94, 0.2), loc=(s * L / 2, 0, z0 + 0.12), color=trim, bev=0.07, seg=2),
+              box(f'plate{s}', (0.05, 0.46, 0.15), loc=(s * (L / 2 + 0.1175), 0, z0 + 0.12), color='white', bev=0.02, seg=1),
+              box(f'lamp{s}', (0.12, 0.42, 0.15), loc=(-L / 2 + 0.05, s * W * 0.31, z0 + H * 0.6), color='siren_red', bev=0.045, seg=1),
+              cyl(f'bez{s}', 0.17, 0.1, loc=(L / 2 - 0.05, s * W * 0.32, z0 + H * 0.58), color=trim, rot=(0, math.pi / 2, 0), seg=16, bev=0.03, bseg=1),
+              sphere(f'hl{s}', 0.125, loc=(L / 2 + 0.04, s * W * 0.32, z0 + H * 0.58), color='glow', seg=14, scale=(0.5, 1, 1)),
+              box(f'mirror{s}', (0.13, 0.26, 0.14), loc=(xf - 0.2, s * (W / 2 + 0.06), zd + 0.03), color=mirror or body, bev=0.045, seg=1),
+              box(f'handle{s}', (0.2, 0.05, 0.055), loc=(xm + 0.22, s * (W / 2 - 0.035), z0 + H * 0.7), color=trim, bev=0.015, seg=1)]
+        for x in (wx, -wx):
+            p.append(torus(f'arch{s}{x}', r * 1.1, 0.065, loc=(x, s * (W / 2 - 0.02), r), color=body, seg=26, rseg=6, rot=(math.pi / 2, 0, 0),
+                           arc=(0.12, math.pi - 0.12)))
+            p += toy_wheel(f'wheel{s}{x}', tyre or r, 0.34, x, s * (W / 2 - 0.1), z=r, hub=hub, cap=cap or trim, whitewall=whitewall)
+    p += [box('grille', (0.08, W * 0.38, H * 0.3), loc=(L / 2, 0, z0 + H * 0.56), color='ink', bev=0.03, seg=1),
+          box('cowl', (0.14, W * 0.62, 0.03), loc=(xf + 0.075, 0, zd + 0.005), color='ink', bev=0.012, seg=1),
+          cyl('exhaust', 0.055, 0.2, loc=(-L / 2, -W * 0.3, z0 + 0.02), color='steel', rot=(0, -math.pi / 2, 0), seg=10, bev=0),
+          cyl('antenna', 0.024, 0.45, loc=(xr + rake_r + 0.12, wt - 0.14, zd + ch - 0.02), r2=0.014, color='ink', seg=6, bev=0)]
+    return p
 
 
 def window_grid(cx, cy, z0, w, h, cols, rows, gap_x, gap_z, face, color='glow', frame='white', depth=0.12):

@@ -11,7 +11,7 @@ export const PERKS = {
   whirl: { name: 'Whirlwind', icon: '🌀', desc: 'The whirlpool after each bite lasts 60% longer.', apply: (m) => { m.vacDecay *= 0.62; } },
   maw: { name: 'Wide Maw', icon: '👄', desc: 'Swallow from 8% further out.', apply: (m) => { m.pull *= 1.08; } },
   slow: { name: 'Slow Burn', icon: '🫖', desc: 'Your belly drains 18% slower.', apply: (m) => { m.hunger *= 0.82; } },
-  combo: { name: 'Combo King', icon: '🔥', desc: 'Combos last 0.4 s longer and pay double.', apply: (m) => { m.comboT += 0.4; m.comboPay *= 2; } },
+  combo: { name: 'Combo King', icon: '🔥', desc: 'Combos last 0.4 s longer and pay double. Feasts last 50% longer.', apply: (m) => { m.comboT += 0.4; m.comboPay *= 2; } },
   shell: { name: 'Hard Shell', icon: '🛡️', desc: 'Hits hurt 25% less.', apply: (m) => { m.hurt *= 0.75; } },
   quiet: { name: 'Low Profile', icon: '🤫', desc: 'Notoriety builds 25% slower.', apply: (m) => { m.noto *= 0.75; } },
   swift: { name: 'Swift', icon: '💨', desc: 'Move 12% faster.', apply: (m) => { m.speed *= 1.12; } },

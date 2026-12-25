@@ -5,7 +5,7 @@ const [query = '', n = '6', sloppy = '0'] = process.argv.slice(2);
 const b = await chromium.launch({ headless: true, channel, args: ['--ignore-gpu-blocklist'] });
 const p = await b.newPage({ viewport: { width: 1280, height: 720 } });
 p.on('pageerror', (e) => console.log('pageerror', e.message.slice(0, 300)));
-await p.goto(`http://127.0.0.1:${process.env.PORT || 5174}/?webgl&nothumbs&q=low&grass=0${query}`);
+await p.goto(`http://127.0.0.1:${process.env.PORT || 5174}/?webgl&nothumbs&q=low${query}`);
 await p.waitForSelector('#menu:not([hidden])', { timeout: 900000 });
 await p.evaluate(() => { document.getElementById('play').click(); window.__headless = true; window.__tick(1 / 30, 30); });
 let ok = 0;

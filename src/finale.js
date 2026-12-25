@@ -13,6 +13,7 @@ import { buildShards, cutMaterial, coreMaterial, shardUniforms, NSH, R_IN } from
 import { streakUniforms, makeStreaks, makeDiskGlow } from './streaks.js';
 import { holeSphere, holeHalo } from './blackhole.js';
 import { save, persist } from './meta.js';
+import { input } from './input.js';
 import { popStr } from './threat/kit.js';
 
 if (/[?&]trace\b/.test(location.search)) THREE.Node.captureStackTrace = true; // (dev: TSL errors with stacks)
@@ -36,7 +37,8 @@ const CSS = `
 #finbtn{display:flex;flex-wrap:wrap;justify-content:center;gap:12px;margin-top:14px;max-width:calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));pointer-events:auto;opacity:0;transition:opacity 1.6s ease}#finbtn.on{opacity:1}
 #finbtn button{min-height:44px;font:700 14px system-ui,sans-serif;letter-spacing:.12em;padding:11px 22px;border-radius:999px;border:1.5px solid #8a7cff99;background:#120a2acc;color:#e8dcff;cursor:pointer;text-transform:uppercase}
 #finbtn button:hover{background:#2a1670dd;border-color:#c9a8ff}#finbtn button.pri{background:linear-gradient(#6a48e8,#4a2cc0);border-color:#c9a8ff;color:#fff}
-#finskip{position:fixed;right:max(18px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));z-index:33;display:flex;align-items:center;justify-content:center;min-height:44px;box-sizing:border-box;font:600 12px system-ui,sans-serif;letter-spacing:.14em;color:#9a98c4;background:#0a0618aa;padding:10px 14px;border-radius:999px;cursor:pointer;opacity:0;transition:opacity .6s;pointer-events:none}#finskip.on{opacity:.8;pointer-events:auto}`;
+@media(max-height:460px){#fincard{bottom:calc(62px + env(safe-area-inset-bottom))}}
+#finskip{position:fixed;right:calc(120px + env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));z-index:33;display:flex;align-items:center;justify-content:center;min-height:44px;box-sizing:border-box;font:600 12px system-ui,sans-serif;letter-spacing:.14em;color:#9a98c4;background:#0a0618aa;padding:10px 14px;border-radius:999px;cursor:pointer;opacity:0;transition:opacity .6s;pointer-events:none}#finskip.on{opacity:.8;pointer-events:auto}`;
 
 const tmStr = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
@@ -147,7 +149,7 @@ export class Finale {
     this.skippable = !!save.finaleSeen || /[?&]finale\b/.test(location.search);
     this.keyH = (e) => {
       if ((e.key === 'Escape' || e.key === ' ' || e.key === 'Enter') && this.skippable && this.t < FT.title) { e.preventDefault(); this.skip(); }
-      else if (e.key === 'Escape' && this.t >= FT.title) this.toggleControls(); // (the hold's free look: Esc brings the card back)
+      else if (e.key === 'Escape' && this.t >= FT.title) this.escape();
     };
     addEventListener('keydown', this.keyH);
     // The free-look of the hold works with a captured mouse or touch pointer.
@@ -187,6 +189,11 @@ export class Finale {
   rate(t) { return 1 - 0.82 * Math.exp(-(((t - 0.05) / 0.4) ** 2)) - 0.78 * Math.exp(-(((t - FT.rupt - 0.25) / 0.45) ** 2)) - 0.7 * Math.exp(-(((t - FT.last) / 0.7) ** 2)) - 0.35 * Math.exp(-(((t - 9) / 0.25) ** 2)); }
 
   advance(raw) {
+    if (raw > 0 && this.t >= FT.title && this.drag) { // the hold's free look on keys and gamepad (the left stick walks the buttons while they are up)
+      const [kx, ky] = input.keys.read(), P = input.pad, stick = !this.btnEl.classList.contains('on');
+      this.drag.yaw -= (kx + P.lookX + (stick ? P.x : 0)) * 1.4 * raw;
+      this.drag.el = clamp(this.drag.el + (ky + P.lookY + (stick ? P.y : 0)) * 0.8 * raw, -0.3, 0.55);
+    }
     if (this.over || !this.started) return;
     const { sfx, state } = this.ctx;
     this.raw = raw;
@@ -344,6 +351,10 @@ export class Finale {
     this.skipEl.textContent = on ? 'HIDE CONTROLS' : 'SHOW CONTROLS';
     this.skipEl.classList.add('on');
   }
+
+  /** Esc, or B on a gamepad: skip where that is allowed; in the hold, hide or bring back the card. */
+  takesEsc() { return !this.over && (this.skippable || this.t >= FT.title); }
+  escape() { if (this.t < FT.title) this.skip(); else this.toggleControls(); }
 
   /** Skip (after the first completion): straight to the hold, silently. */
   skip() {

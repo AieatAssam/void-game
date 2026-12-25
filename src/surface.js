@@ -9,7 +9,7 @@ import {
   positionLocal, attribute, instanceIndex, sin, cos, abs, sign, step, length, Discard, If, luminance, select, fract,
   time, oneMinus, hash, atan, cameraPosition, dFdx, dFdy, min, screenCoordinate,
 } from 'three/tsl';
-import { triplanar, layerMean, pbrCol, waterGrad, macro, L, brushedGrad, pomOffset } from './pbr.js';
+import { triplanar, layerMean, pbrCol, waterGrad, macro, L, brushedGrad } from './pbr.js';
 import { sunDir, sunCol } from './look.js';
 import { Q } from './quality.js';
 import { MAX_HOLES } from './hole.js';
@@ -57,10 +57,9 @@ const OBJECT = [
   [L.dirt, 0.4, 0.6, 1], [W, 1, 0, 1], [L.foliage, 0.8, 0.4, 1],
 ];
 const SW = { steel: 21, gold: 32, chrome: 33, copper: 34, glass: 35, roseGold: 38 };
-const POM_STEPS = 5; // (10 and 4 render the same at the game's camera angles: the relief is ~3 cm deep and the march ends in a linear refine)
 const OFF = new Set((typeof location !== 'undefined' && new URLSearchParams(location.search).get('off')?.split(',')) || []); // dev: ?off=glass,cav,...
 const PAVE = [L.paving, 0.42, 0.35, 0.9];
-const GRASS = [L.grass, 0.3, 0.3, 1.1];
+const GRASS = [L.grass, 0.3, 0.3, 1.5]; // (strong relief: the scan's normals are what makes a lawn read as turf)
 const PCON = [L.concrete, 0.4, 0.05, 0.4];
 const GROUND = [
   PAVE, [L.paving, 0.42, 0.15, 0.5], [L.sand, 0.3, 0.6, 1], [L.dirt, 0.35, 0.6, 1], [L.paving, 0.42, 0.3, 0.9], [L.paving, 0.5, 0.35, 0.9],
@@ -111,7 +110,7 @@ const swatchIndex = () => {
  * Build the TSL graph for a palette material.
  * ground: world-space ground table + wear; holes: uniformArray of vec3(x, z, r) cut out of the ground.
  */
-function buildToy(mat, { ground = false, holes = null, seed = float(instanceIndex), topOnly = false } = {}) {
+function buildToy(mat, { ground = false, holes = null, seed = float(instanceIndex), topOnly = false, coat = false } = {}) {
   if (Q.software) {
     const info = (ground ? GND_TABLE : OBJ_TABLE).element(swatchIndex());
     const palette = texture(palTex, uv());
@@ -180,14 +179,8 @@ function buildToy(mat, { ground = false, holes = null, seed = float(instanceInde
   const plateOK = ground ? float(1).greaterThan(0) : sw.notEqual(SW.steel).or(n.y.greaterThan(0.7));
   const has = info.x.greaterThanEqual(0).and(info.x.lessThan(15.5)).and(plateOK);
   const metal = orm.b.greaterThan(0.5).or(sw.equal(SW.steel).and(plateOK.not()));
-  let p = ground ? positionWorld : positionGeometry;
-  if (ground && high && !OFF.has('pom')) {
-    // parallax occlusion on flat ground (asphalt, paving, brick, dirt, verges): 5 steps on high, faded with distance
-    const flat = n.y.greaterThan(0.7).and(has).and(water.not());
-    const off = pomOffset(positionWorld, layer, scale, POM_STEPS, strength.mul(0.035).mul(fade));
-    p = vec3(positionWorld.x.add(select(flat, off.x, float(0))), positionWorld.y, positionWorld.z.add(select(flat, off.y, float(0))));
-  }
-  const tri = triplanar(p, n, layer, scale, topOnly);
+  const p = ground ? positionWorld : positionGeometry;
+  const tri = triplanar(p, n, layer, scale, topOnly, !ground && !OFF.has('dom'));
   const mean = layerMean.element(layer);
   const k = select(has, fade, float(0));
   const glass = sw.equal(SW.glass);
@@ -214,7 +207,7 @@ function buildToy(mat, { ground = false, holes = null, seed = float(instanceInde
       c.mulAssign(mix(0.82, 1.14, m).mul(mix(0.93, 1.05, m2)));
       // cavity darkening from the scan's AO (direct light too - fills the grooves between pavers and tiles)
       c.mulAssign(mix(1, pow(tri.ao, 1.5), k));
-      c.mulAssign(select(info.x.equal(L.grass), mix(1, 0.6, surfaceOn), float(1))); // soil in the shade of the blades
+      c.mulAssign(select(info.x.equal(L.grass), mix(1, 0.6, surfaceOn), float(1))); // the shade between the tufts
       c.assign(select(water, mix(vec3(0.015, 0.05, 0.055), pal.rgb, 0.12), c)); // deep, reads through its reflections
       c.mulAssign(select(sw.equal(21), float(0.3), float(1))); // cast iron
     } else {
@@ -266,9 +259,11 @@ function buildToy(mat, { ground = false, holes = null, seed = float(instanceInde
   const finish = mix(orm.g, scanRough, k.mul(select(paint, float(0.3), float(1))));
   mat.roughnessNode = ground ? select(water, float(0.04), finish) : select(glass, float(0.16), finish);
   mat.metalnessNode = ground ? select(sw.equal(21), float(0.6), orm.b) : select(sw.equal(SW.steel).and(plateOK.not()), float(0.85), orm.b);
-  if (!ground && full) {
+  if (coat && full) { // (only what wears one: a second specular lobe and a sheen lobe cost every pixel of every prop otherwise)
     // vehicles: glossy clearcoat over the body paint
-    mat.clearcoatNode = select(paint.and(isVehicle), float(1), float(0));
+    // (faded out edge-on: at a grazing angle the coat takes all the light from the paint and left a dotted dark line along roof edges)
+    const facing = clamp(dot(normalize(normalViewGeometry), normalize(positionView.negate())), 0, 1);
+    mat.clearcoatNode = select(paint.and(isVehicle), smoothstep(0.05, 0.3, facing), float(0));
     mat.clearcoatRoughnessNode = float(0.06);
     // fabric (tents, awnings, bunting, the balloon float): a soft sheen lobe on the cloth
     if (!OFF.has('sheen')) mat.sheenNode = select(isFabric.and(paint), pal.rgb.mul(0.7), vec3(0));
@@ -356,15 +351,15 @@ function seeThrough(m) {
   return m;
 }
 
-/** The shared prop material (one pipeline for every static/moving prop). seeded: the variant for culled traffic. */
-export function toyMaterial({ seeded = false } = {}) {
+/** The shared prop material (one pipeline for every static/moving prop). seeded: the variant for culled traffic. coat: vehicles and cloth (clearcoat, sheen). */
+export function toyMaterial({ seeded = false, coat = false } = {}) {
   const m = new ToyNodeMaterial();
   // fabric flutters: awnings, bunting and flags ripple above ~2 m, riding the shared wind clock
   const pg = positionGeometry, isFabric = objectFlags.w.greaterThan(1.5).and(objectFlags.w.lessThan(2.5));
   const amp = select(isFabric, smoothstep(2.0, 4.5, pg.y).mul(0.035), float(0));
   const ph = time.mul(6.5).add(pg.x.mul(2.3)).add(pg.z.mul(1.9));
   m.preInstanceNode = pg.add(vec3(sin(ph), sin(ph.mul(1.3)).mul(0.3), cos(ph.mul(0.8))).mul(amp));
-  return seeThrough(buildToy(m, { seed: seedOf(seeded) }));
+  return seeThrough(buildToy(m, { seed: seedOf(seeded), coat }));
 }
 
 /**
@@ -421,13 +416,3 @@ export function groundMaterial(holeField, topOnly = false) {
   return buildToy(new ToyNodeMaterial(), { ground: true, holes, topOnly });
 }
 
-
-/** Grass mask pass (src/grass.js): R = lawn density from the swatch table, G = ground height, B = wildness. */
-export const MASK_LIFT = 0.3; // depth priority over settlement terrain, never part of blade height
-export function groundMaskMaterial(wild = 0, density = 1) {
-  const m = new THREE.MeshBasicNodeMaterial({ fog: false });
-  const info = GND_TABLE.element(swatchIndex());
-  const grass = info.x.equal(L.grass).select(float(density), float(0));
-  m.colorNode = vec4(grass, positionWorld.y.sub(MASK_LIFT), wild, 1);
-  return m;
-}

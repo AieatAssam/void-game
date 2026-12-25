@@ -5,10 +5,11 @@ import { Q } from './quality.js';
 
 /** Camera-facing instanced sprites (WebGPU has no sized points): position/colour/size/alpha per instance. */
 export function spriteCloud(n, { additive, world, bird = false }) {
-  const pos = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
-  const col = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
-  const size = new THREE.InstancedBufferAttribute(new Float32Array(n).fill(0.3), 1).setUsage(THREE.DynamicDrawUsage);
-  const alpha = new THREE.InstancedBufferAttribute(new Float32Array(n).fill(1), 1).setUsage(THREE.DynamicDrawUsage);
+  // (default usage, sent on needsUpdate only: three re-sends DynamicDrawUsage attributes at every draw, changed or not)
+  const pos = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
+  const col = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
+  const size = new THREE.InstancedBufferAttribute(new Float32Array(n).fill(0.3), 1);
+  const alpha = new THREE.InstancedBufferAttribute(new Float32Array(n).fill(1), 1);
   const mat = new THREE.PointsNodeMaterial({ transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending, sizeAttenuation: true });
   mat.positionNode = instancedBufferAttribute(pos);
   // world: size is in metres (projection-scaled); otherwise it matches three's attenuated point size
@@ -140,6 +141,7 @@ export class Debris {
     this.plife[i] = this.pmax[i] = life;
     this.alpha[i] = alpha;
     color.toArray(this.col, i * 3);
+    this.cloud.col.needsUpdate = true;
   }
 
   /** A building (or anything big) breaks up as it goes down: chunks, glass glints and a dust ring at its base. */
@@ -228,7 +230,7 @@ export class Debris {
         this.alpha[i] *= f > 0.02 ? 1 - dt * (0.6 / Math.max(0.2, this.pmax[i])) : 0;
       }
       const c = this.cloud;
-      c.pos.needsUpdate = c.size.needsUpdate = c.alpha.needsUpdate = c.col.needsUpdate = true;
+      c.pos.needsUpdate = c.size.needsUpdate = c.alpha.needsUpdate = true; // (colours only change when a puff is born)
       if (activePuffs === 0) this.puffs.visible = false;
     }
   }
@@ -351,7 +353,6 @@ export class Rubble {
     const geo = new THREE.IcosahedronGeometry(1, 0).scale(1, 0.55, 0.85);
     geo.computeVertexNormals();
     this.mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardNodeMaterial({ roughness: 0.95, flatShading: true }), n);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
     this.bits = Array.from({ length: n }, () => ({ live: false, x: 0, z: 0, s: 0 }));

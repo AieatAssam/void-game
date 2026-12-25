@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { createRenderer, createScene, followSun, applyTime, setFogRange, TIMES } from './look.js';
+import { createRenderer, createScene, followSun, applyTime, setFogRange, TIMES, SHADOW_LAYER } from './look.js';
 import { loadAll, loadPack, loadPacks, packReady, pedTime, glow, releaseAssets } from './assets.js';
-import { City, rng, BUILDINGS, PEOPLE, moodFor, forcedMood, SHADOW_LAYER } from './city.js';
+import { City, rng, BUILDINGS, PEOPLE, moodFor, forcedMood } from './city.js';
 import { packsFor, PACK_LABEL, MOOD_PACKS } from './packs.js';
 import { Hole, holeField } from './hole.js';
 import { Rivals } from './rivals.js';
@@ -18,11 +18,12 @@ import { newStats, scoreRun, renderPicker, unlocked, totalStars, LANDMARK, devRu
 import { installBot, installHumanRun } from './bot.js';
 import { UPGRADES, ECON, save, persist, level, buy, todaySeed } from './meta.js';
 import * as sfx from './sfx.js';
+import { input, installInput, readSteer, limitBend } from './input.js';
+import { installPause, pause } from './pause.js';
 import { Post } from './post.js';
 import { Pain } from './pain.js';
 import { Sparks, Debris, SMOKE, Wisps, Birds, Rubble } from './fx.js';
 import { surfaceTime, surfaceOn, world, lightsTime, lightsPulse, viewScale } from './surface.js';
-import { Grass } from './grass.js';
 import { Q, FPS_CAP, frameGate } from './quality.js';
 import { PERKS, DRAFT_AT, offerPerks, modsFor } from './perks.js';
 import { HEAT, heatMods, heatPay, heatMax, heatBest, recordHeat } from './heat.js';
@@ -165,7 +166,7 @@ function snapshot() {
 
 const field = holeField();
 const DAY_TIMES = Object.keys(TIMES).filter((k) => !TIMES[k].night);
-let city, hole, state, director, rivals, grass, events, chains, powerups, abilities;
+let city, hole, state, director, rivals, events, chains, powerups, abilities;
 const randomSeed = () => (Math.random() * 2 ** 31) | 0;
 // Normal runs play the city picked in the menu; daily/weekly (and the playtest bot) roll the seed's own mood.
 const BOT = location.search.includes('bot');
@@ -216,7 +217,7 @@ function newRun(seed = randomSeed(), daily = false, card = 'none', mood = null, 
     state.slice.cancelled = true;
     state.regionJob?.then((r) => { if (r && !r.finished) r.terrain.dispose(); });
   }
-  if (city) { powerups.dispose(); scene.remove(city.group, hole.group, grass.group); city.dispose(); hole.dispose(); director.dispose(); rivals.dispose(); grass.dispose(); events.dispose(); chains.dispose(); }
+  if (city) { powerups.dispose(); scene.remove(city.group, hole.group); city.dispose(); hole.dispose(); director.dispose(); rivals.dispose(); events.dispose(); chains.dispose(); }
   const debugR = START_PLANET ? 0 : +new URLSearchParams(location.search).get('r') || 0; // screenshot/debug: start bigger (?planet reads r itself)
   hole = new Hole(assets, field, 0, { r: debugR || 0.45 + level('headstart') * 0.04, skin: save.skin || 'void' });
   hole.pull = 1 + level('gravity') * 0.06;
@@ -265,9 +266,7 @@ function newRun(seed = randomSeed(), daily = false, card = 'none', mood = null, 
     city.revive(r.pick([...PEOPLE, 'pigeon']), hole.x + Math.cos(b) * d, hole.z + Math.sin(b) * d, hole.x, hole.z);
   }
   $('where').textContent = `${city.mood.name} · ${city.N}×${city.N} blocks · ${time}${mutator ? ` · ${MUTATORS[mutator].icon} ${MUTATORS[mutator].name}` : ''}${heat ? ` · 🔥 Heat ${heat}` : ''}${mode === 'blitz' ? ' · ⏱ Blitz' : ''}`;
-  grass = new Grass(renderer, city.groundMeshes, city.half + 80, field, { density: +(new URLSearchParams(location.search).get('grass') ?? Q.grass), far: Q.grassFar,
-    flat: true, lawns: city.tiles.filter((t) => t.type === 'park').map((t) => [t.cx, t.cz]) });
-  scene.add(city.group, hole.group, grass.group);
+  scene.add(city.group, hole.group);
   state = { playing: false, seed, daily, card, time: 0, belly: 1, eaten: 0, score: 0, best: hole.r, stars: 0,
     reverse: 0, jam: 0, slow: 0, invuln: 0, shake: 0, sealing: 0, hits: [], left: city.buildingsLeft(), combo: 0, comboT: 0, bonus: 0,
     rares: 0, rivalsEaten: 0, hitstop: 0, punch: 0, finale: 0, mi: MILESTONES.filter((m) => hole.r >= m.need * city.scaleK).length, mutator,
@@ -303,11 +302,11 @@ function openDraft() {
   if (!opts.length) return;
   if (BOT) { takePerk(opts[0]); return; } // the playtest bot takes the first offer, instantly
   state.draft = opts;
-  draftEl.innerHTML = `<p>The void mutates · pick one <small>(1-${opts.length})</small></p>`;
+  draftEl.innerHTML = `<p>The void mutates · pick one <small class="on-keys">(1-${opts.length})</small><small class="on-pad">(A)</small></p>`;
   draftEl.append(...opts.map((id, i) => {
     const pk = PERKS[id], b = document.createElement('button');
     b.className = 'chal perk';
-    b.innerHTML = `<b>${pk.icon} ${pk.name}</b><small>${pk.desc}</small><em>${i + 1}</em>`;
+    b.innerHTML = `<b>${pk.icon} ${pk.name}</b><small>${pk.desc}</small><em class="on-keys">${i + 1}</em>`;
     b.onclick = () => takePerk(id);
     return b;
   }));
@@ -332,7 +331,7 @@ function takePerk(id) {
 }
 addEventListener('keydown', (e) => {
   const i = +e.key - 1;
-  if (state?.draft && i >= 0 && i < state.draft.length) { e.preventDefault(); e.stopImmediatePropagation(); takePerk(state.draft[i]); }
+  if (!pause.on && state?.draft && i >= 0 && i < state.draft.length) { e.preventDefault(); e.stopImmediatePropagation(); takePerk(state.draft[i]); }
 }, true);
 function perkChips() {
   perksEl.replaceChildren(...state.perks.filter((id) => !!PERKS[id].p3 === (state.phase === 3)).map((id) => Object.assign(document.createElement('span'), { textContent: PERKS[id].icon, title: `${PERKS[id].name}: ${PERKS[id].desc}` })));
@@ -354,7 +353,7 @@ $('load').hidden = true;
 $('menu').hidden = false;
 $('screen').classList.remove('loading');
 clearInterval(tipTimer);
-window.__game = () => ({ hole, city, state, renderer, director, rivals, events, chains, powerups, camera, scene, grass, post, THREE });
+window.__game = () => ({ hole, city, state, renderer, director, rivals, events, chains, powerups, camera, scene, post, THREE });
 window.__abil = () => abilities;
 window.__P2 = P2;
 window.__setNextSeed = (sd) => { nextSeed = sd; }; // (bot suites replay the same islands, so runs compare)
@@ -370,46 +369,24 @@ if (/[?&]perfhook\b/.test(location.search)) window.__perfHook = () => {
 window.__info = () => { const r = renderer.info.render; return { calls: r.drawCalls, tris: r.triangles, frameCalls: r.frameCalls }; };
 if (location.search.includes('bot')) { installBot(); installHumanRun(); }
 
-// ---------- input: steer toward pointer / drag / keys ----------
-const input = { keys: new Set(), drag: null, mouse: null };
-addEventListener('keydown', (e) => {
-  input.keys.add(e.key.toLowerCase());
-  if (e.key.toLowerCase() === 'm') muteToggle();
-});
-addEventListener('keyup', (e) => input.keys.delete(e.key.toLowerCase()));
-addEventListener('blur', () => { input.keys.clear(); input.drag = null; input.mouse = null; });
+// ---------- input: src/input.js collects mouse, keys, touch and gamepad; steer() turns the request into a course ----------
 const canvas = renderer.domElement;
-canvas.addEventListener('pointerdown', (e) => {
-  if (e.pointerType === 'mouse' || input.drag) return;
-  input.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
-  canvas.setPointerCapture(e.pointerId);
-});
-canvas.addEventListener('pointermove', (e) => {
-  if (e.pointerType === 'mouse') input.mouse = { x: e.clientX - innerWidth / 2, y: e.clientY - innerHeight / 2 };
-  else if (input.drag?.id === e.pointerId) { input.drag.dx = e.clientX - input.drag.x; input.drag.dy = e.clientY - input.drag.y; }
-});
-const releaseDrag = (e) => { if (input.drag?.id === e.pointerId) input.drag = null; };
-canvas.addEventListener('pointerup', releaseDrag);
-canvas.addEventListener('pointercancel', releaseDrag);
-canvas.addEventListener('lostpointercapture', releaseDrag);
-canvas.addEventListener('pointerleave', () => { input.mouse = null; });
+installInput(canvas, { playing: () => !!state?.playing });
+addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'm' && !e.repeat && !e.metaKey && !e.ctrlKey) muteToggle(); });
 
 /**
  * Steering. Mouse = "go here": the hole arrives at the ground point under the cursor and settles there (speed eases
  * off inside a few metres, stops inside its own rim), and if something it can swallow is near that point the aim
- * snaps onto it. Distances are in world metres, so it feels the same at every zoom. Keys and touch-drag are a
+ * snaps onto it. Distances are in world metres, so it feels the same at every zoom. Keys, touch-drag and gamepad are a
  * joystick with a gentle bend toward edible things just ahead.
  */
 const _ray = new THREE.Raycaster(), _ndc = new THREE.Vector2(), _ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), _hit = new THREE.Vector3();
 function steer() {
-  let x = 0, z = 0;
-  const k = input.keys;
-  if (k.has('a') || k.has('arrowleft')) x -= 1;
-  if (k.has('d') || k.has('arrowright')) x += 1;
-  if (k.has('w') || k.has('arrowup')) z -= 1;
-  if (k.has('s') || k.has('arrowdown')) z += 1;
+  const ask = readSteer();
+  let { x, z } = ask;
   aim.visible = false;
-  if (!x && !z && input.mouse && !input.drag) {
+  if (ask.by === 'mouse') {
+    if (!input.mouse) { lock = null; return [0, 0]; }
     // where on the ground the cursor points
     _ndc.set(input.mouse.x / (innerWidth / 2), -input.mouse.y / (innerHeight / 2));
     _ray.setFromCamera(_ndc, camera);
@@ -419,18 +396,13 @@ function steer() {
       if (snap) { tx = snap.x; tz = snap.z; }
       const dx = tx - hole.x, dz = tz - hole.z, d = Math.hypot(dx, dz);
       // a locked target (often running away) is chased at full speed right onto it; bare ground eases in and parks
-      const dead = snap ? 0 : hole.r * 0.35, ease = snap ? 0.4 : Math.max(2.5, hole.r * 0.35);
+      const dead = snap ? 0 : hole.r * 0.35, ease = snap ? Math.max(0.4, hole.r * 0.5) : Math.max(2.5, hole.r * 0.35); // (eases only once the target is well inside the rim: a big fast hole shook back and forth over one it could not swallow yet)
       const f = THREE.MathUtils.clamp((d - dead) / ease, 0, 1);
       if (d > 1e-3) { x = (dx / d) * f; z = (dz / d) * f; }
       showAim(tx, tz, snap);
     }
   } else {
     lock = null;
-    const v = input.drag ? { x: input.drag.dx, y: input.drag.dy } : null;
-    if (!x && !z && v) {
-      const full = 64, len = Math.hypot(v.x, v.y);
-      if (len > 10) { const m = Math.min(1, (len - 10) / full) / len; x = v.x * m; z = v.y * m; }
-    }
     // joystick assist: bend a little toward the best edible thing just ahead
     const len0 = Math.hypot(x, z);
     if (len0 > 0.2) {
@@ -442,6 +414,7 @@ function steer() {
     }
   }
   [x, z] = rimMagnet(x, z);
+  if (ask.by !== 'mouse') [x, z] = limitBend(x, z, ask.x, ask.z); // (both aids pulling the same way added up to 41 degrees)
   const len = Math.hypot(x, z);
   if (len > 1) { x /= len; z /= len; }
   return state.reverse > 0 ? [-x, -z] : [x, z];
@@ -659,14 +632,14 @@ function powerChips() {
 // (created on first use: newRun builds the buttons before this part of the module has run)
 function abilBox() { return $('abil') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'abil' })); }
 function useAbility(i) {
-  if (state?.phase === 3) return; // City/island abilities do not have planet-stage effects.
+  if (state?.phase >= 3 || state?.draft || pause.on) return; // City/island abilities have no effect on the planet or in space; a draft or a pause must not burn a cooldown.
   if (abilities?.use(i, { hole, city, director, state })) sfx.whoosh();
 }
 function renderAbilityButtons() {
   abilBox().replaceChildren(...abilities.list.map((a, i) => {
     const b = document.createElement('button');
     b.className = 'abil';
-    b.innerHTML = `<i></i><b>${a.icon}</b><small>${i ? 'E' : 'Space'}</small>`;
+    b.innerHTML = `<i></i><b>${a.icon}</b><small><span class="on-keys">${i ? 'E' : 'Space'}</span><span class="on-pad">${i ? 'X' : 'A'}</span></small>`;
     b.title = `${a.name} — ${a.desc}`;
     b.onpointerdown = (e) => { e.stopPropagation(); e.preventDefault(); useAbility(i); };
     return b;
@@ -674,7 +647,7 @@ function renderAbilityButtons() {
 }
 function abilityHud() {
   const box = abilBox();
-  setHidden(box, !state.playing || state.phase === 3 || !abilities.list.length);
+  setHidden(box, !state.playing || state.phase >= 3 || !abilities.list.length);
   abilities.list.forEach((a, i) => {
     const el = box.children[i];
     if (!el) return;
@@ -685,9 +658,9 @@ function abilityHud() {
 addEventListener('keydown', (e) => {
   if (!state?.playing || e.repeat) return;
   if (e.key === ' ') { e.preventDefault(); useAbility(0); }
-  if (e.key.toLowerCase() === 'e') useAbility(1);
+  if (e.code ? e.code === 'KeyE' : e.key.toLowerCase() === 'e') useAbility(1);
 });
-addEventListener('contextmenu', (e) => { if (state?.playing) { e.preventDefault(); useAbility(abilities.list.length > 1 ? 1 : 0); } });
+addEventListener('contextmenu', (e) => { if (state?.playing) { e.preventDefault(); if (input.device !== 'touch') /* (a long press while steering) */ useAbility(abilities.list.length > 1 ? 1 : 0); } });
 
 /** Dash afterimages: rim-coloured ghosts of the hole left along the path. */
 function dashFx() {
@@ -998,8 +971,9 @@ function renderCards() {
   }));
 }
 renderCards();
-function muteToggle() { $('mute').textContent = sfx.toggleMute() ? '♪̸' : '♪'; }
-$('mute').onclick = muteToggle;
+let muted = false;
+function muteToggle() { $('mute').textContent = (muted = sfx.toggleMute()) ? '♪̸' : '♪'; }
+$('mute').onclick = () => { muteToggle(); $('mute').blur(); }; // (Enter or a pad's A must not press it again later)
 
 const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
@@ -1129,7 +1103,7 @@ if (!location.search.includes('nothumbs')) {
 const planetStub = () => ({ // what the shared code touches on `city` once the town is gone
   entities: [], settlements: [], tiles: [], events: [], mixers: [], smokers: [], group: new THREE.Group(), capital: null, scaleK: 1, half: Infinity, bound: Infinity, mood: { name: 'Planet' }, N: 0,
   target: () => null, targetScore: () => 0, buildingsLeft: () => 0, groundY: () => 0, groundSpan: () => [0, 0], groundTilt: () => null, surfaceSpeed: () => 1,
-  budget() {}, update: () => [], syncBatches() {}, cullTraffic() {}, evacuate() {}, dispose() {},
+  budget() {}, update: () => [], syncBatches() {}, cullTraffic() {}, cullView() {}, evacuate() {}, dispose() {},
 });
 let planetCtxObj = null;
 const planetCtx = () => planetCtxObj ??= ({
@@ -1166,13 +1140,11 @@ const planetCtx = () => planetCtxObj ??= ({
   /** The town / region goes; quiet stand-ins keep the shared code (hud, endRun, bots) from touching a dead city. */
   dropTown() {
     minimap.stop(); rubble.clear(); // (the island's minimap and the hometown's rubble would sit on the planet's origin)
-    scene.remove(city.group, grass.group);
+    scene.remove(city.group);
     for (const o of [director, events, chains, powerups, rivals]) o.dispose();
-    city.dispose(); grass.dispose();
+    city.dispose();
     city = planetStub(); events = quietEvents(); chains = quietChains(); director = quietDirector(); rivals = quietRivals();
     powerups = { dispose() {}, items: [], active: {}, chips: () => [], update: () => [], nearest: () => null, twin: null, gapK: 1 };
-    grass = { group: new THREE.Group(), layers: [], dispose() {}, update() {} };
-    scene.add(grass.group);
     releaseAssets(assets, ['planet']); // (the town and island models: Phase 3 only draws the planet pack)
   },
   /** Phase 4: no pack model is drawn again. */
@@ -1260,6 +1232,9 @@ async function breakout(quick = false) {
     g.finish();
     await nextPaint();
     await post.precompile(g.group, quick ? 20000 : 12000);
+    // ...and the land's cut materials: the hole stands on the land from the first frame after the swap
+    const T = g.terrain;
+    await Promise.race([Promise.all(T.cutMats.map((mat, k) => { const m = T.sectors.find((q) => q.userData.land === k); return m && post.warm(m, [mat]); })), new Promise((r) => setTimeout(r, 4000))]);
     return g;
   });
   const [reg] = await Promise.all([ready, new Promise((r) => setTimeout(r, hold))]);
@@ -1267,16 +1242,13 @@ async function breakout(quick = false) {
   const screen = $('screen'), load = $('load'), menu = $('menu');
   const wasPlaying = state.playing, wasScreenHidden = screen.hidden, wasLoading = screen.classList.contains('loading');
   const wasLoadHidden = load.hidden, wasMenuHidden = menu.hidden;
-  state.playing = false;
-  input.keys.clear(); input.drag = null; input.mouse = null;
+  state.playing = false; // (what is held stays held: a thumb down through the swap steers on the other side)
   screen.hidden = false; screen.classList.add('loading'); menu.hidden = true; load.hidden = false;
   setLoad('Opening countryside…', 0.96);
   try {
     await nextPaint(); // (show the existing loading line before the costly swap)
-    // the grass mask renders now (off-screen); the region's meshes reveal a few per frame after the swap (Region.budget):
-    // compiling them all up front, or drawing them all at once, both froze the game for a second or more
-    const grass2 = new Grass(renderer, reg.groundMeshes, Math.min(reg.bound, 700), field, { density: +(new URLSearchParams(location.search).get('grass') ?? Q.grass) * 0.6, far: Q.grassFar, lawns: [] });
-    await post.precompile(grass2.group, quick ? 8000 : 4000); // (its blades and the grass mask: the swap frame compiled them)
+    // (the region's meshes reveal a few per frame after the swap (Region.budget): compiling them all up front, or drawing them
+    // all at once, both froze the game for a second or more)
     reg.reveal = 0;
     // swap under a fresh wave of dust: the new world goes in, the old systems go out
     if (!quick) {
@@ -1284,10 +1256,9 @@ async function breakout(quick = false) {
       hole.shockwave();
       sfx.boom?.();
     }
-    scene.remove(old.group, grass.group);
+    scene.remove(old.group);
     for (const o of [director, events, chains, powerups, rivals]) o.dispose();
     old.dispose();
-    grass.dispose();
     city = reg;
     city.capital = city.settlements.find((q) => q.kind === 'capital');
     // the hometown's emptied blocks keep what didn't fit down the hole
@@ -1305,8 +1276,7 @@ async function breakout(quick = false) {
       lock: () => { state.jam = 99; }, // the lid is coming down: nothing more to eat
       sealed: () => endRun(false, 'Sealed — the army capped the hole'),
     }, debris, sparks);
-    grass = grass2;
-    scene.add(city.group, grass.group);
+    scene.add(city.group);
     console.info(`[phase2] region ready in ${((performance.now() - t0) / 1000).toFixed(1)}s: ${city.settlements.length} settlements, ${city.entities.length} entities, ${city.crumbs.length} crumbs`, city.times);
     if (!quick) state.surgeTo = hole.area * P2.surge ** 2; // grows over the next second or so (frame)
     state.phase = 2;
@@ -1336,7 +1306,6 @@ async function breakout(quick = false) {
     finally { city.update = update; reg.reveal = reveal; if (priorEvents === undefined) delete city.events; else city.events = priorEvents; }
     setLoad('Opening countryside…', 1);
   } finally {
-    input.keys.clear(); input.drag = null; input.mouse = null;
     state.playing = wasPlaying;
     screen.classList.toggle('loading', wasLoading);
     screen.hidden = wasScreenHidden; load.hidden = wasLoadHidden; menu.hidden = wasMenuHidden;
@@ -1422,8 +1391,8 @@ async function ascend(fast = false) {
     camera, hole, state, ctx, game, city: () => city, debris, sfx, fast,
     cam0: { dist: camDist, yaw: camYaw, pitch: PITCH - (state.lowK || 0) * 0.22, fov: camera.fov },
     hideHud: () => { $('hud').hidden = true; }, showHud: () => { $('hud').hidden = false; },
-    // (the camera climbs to kilometres: nothing a shadow map or a blade of grass could add, and the draw calls were 100 ms a frame)
-    lite: (() => { let was = 1; return (on) => { grass.hidden = on; city.tinyK = on ? 0.14 : undefined; /* (the 40k trees and hedges: 15 M triangles a frame from 2 km up) */ if (on) { was = post.opts.shadowEvery; post.opts.shadowEvery = 1e9; } else post.opts.shadowEvery = was; }; })(),
+    // (the camera climbs to kilometres: nothing a shadow map could add, and the draw calls were 100 ms a frame)
+    lite: (() => { let was = 1; return (on) => { city.tinyK = on ? 0.14 : undefined; /* (the 40k trees and hedges: 15 M triangles a frame from 2 km up) */ if (on) { was = post.opts.shadowEvery; post.opts.shadowEvery = 1e9; } else post.opts.shadowEvery = was; }; })(),
     card: (small, big) => ctx.card(small, big),
     done: () => { state.ascending = false; post.paused = false; console.info('[ascend] done'); },
   });
@@ -1610,9 +1579,7 @@ async function gpuBisect() {
     ['AO 0.35x · 6 samples', () => { o.ao = true; o.aoRes = 0.35; o.aoSamples = 6; rebuild(); }, () => { o.aoRes = Q.aoRes; o.aoSamples = Q.aoSamples; rebuild(); }],
     ['AO, no denoise', () => { o.aoDenoise = false; rebuild(); }, () => { o.aoDenoise = true; rebuild(); }],
     ['bloom off', () => { o.bloom = false; rebuild(); }, () => { o.bloom = true; rebuild(); }],
-    ['grass off', () => { grass.hidden = true; }, () => { grass.hidden = false; }],
-    ['grass, no shadows', () => { for (const l of grass.layers) { l.receiveShadow = false; l.material.needsUpdate = true; } }, () => { for (const l of grass.layers) { l.receiveShadow = true; l.material.needsUpdate = true; } }],
-    ['grass half', () => { post.lowSpec = true; }, () => { post.lowSpec = false; }],
+    ['no LOD0', () => { post.lowSpec = true; }, () => { post.lowSpec = false; }],
     // (not castShadow: toggling it at runtime crashes three's ShadowNode and every frame after it renders nothing)
     ['shadow render off', () => { o.shadowEvery = 1e9; }, () => {}],
     ['shadows every frame', () => { o.shadowEvery = 1; }, () => {}],
@@ -1626,13 +1593,12 @@ async function gpuBisect() {
   await wait(4000);
   for (const [name, on] of steps) {
     // each row restores exactly what it changed (not a hard-coded 'on': a tier may start with a feature off)
-    const saved = { ...o, pr: renderer.getPixelRatio(), low: post.lowSpec, hidden: grass.hidden, enabled: post.enabled, recv: grass.layers.map((l) => l.receiveShadow) };
+    const saved = { ...o, pr: renderer.getPixelRatio(), low: post.lowSpec, enabled: post.enabled };
     const off = () => {
-      const { pr, low, hidden, enabled, recv, ...opts } = saved, rebuildNeeded = opts.ao !== o.ao || opts.bloom !== o.bloom || opts.aoRes !== o.aoRes || opts.aoSamples !== o.aoSamples || opts.aoDenoise !== o.aoDenoise;
+      const { pr, low, enabled, ...opts } = saved, rebuildNeeded = opts.ao !== o.ao || opts.bloom !== o.bloom || opts.aoRes !== o.aoRes || opts.aoSamples !== o.aoSamples || opts.aoDenoise !== o.aoDenoise;
       Object.assign(o, opts);
       if (renderer.getPixelRatio() !== pr) renderer.setPixelRatio(pr);
-      post.lowSpec = low; grass.hidden = hidden; post.enabled = enabled;
-      grass.layers.forEach((l, i) => { if (l.receiveShadow !== recv[i]) { l.receiveShadow = recv[i]; l.material.needsUpdate = true; } });
+      post.lowSpec = low; post.enabled = enabled;
       if (rebuildNeeded) rebuild();
     };
     on();
@@ -1694,7 +1660,7 @@ function perfOverlay(jsMs, subMs) {
     + `CPU js ${a.avgJs.toFixed(1)} ms · submit ${a.avgSubmit.toFixed(1)} ms · GPU ${renderer.backend.trackTimestamp ? (perf.gpu == null ? '…' : `${perf.gpu.toFixed(1)} ms`) : 'n/a'}\n`
     + `${r.drawCalls} draws · ${tris} tris · ${perfTag()}\n`
     + `${Q.tier} · ${renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL2'} · ${renderer.getPixelRatio()}x · ${renderer.domElement.width}×${renderer.domElement.height}\n`
-    + `AO ${o.ao && post.aoLive !== false && !post.aoOff ? `${o.aoRes.toFixed(2)}x` : 'off'} · bloom ${o.bloom && post.bloomLive !== false ? 'on' : 'off'} · shadows 1/${o.shadowEvery} · grass ${grass.layers.length ? (post.lowSpec ? 'half' : 'on') : 'off'}`
+    + `AO ${o.ao && post.aoLive !== false && !post.aoOff ? `${o.aoRes.toFixed(2)}x` : 'off'} · bloom ${o.bloom && post.bloomLive !== false ? 'on' : 'off'} · shadows 1/${o.shadowEvery}${post.lowSpec ? ' · low spec' : ''}`
     + `\nquality notch ${post.gov ? post.gov.label : '0'}${post.gov?.off ? ' (held: ?nowatch)' : ''} · cap ${FPS_CAP || 'off'}`
     + (post.steps ? `\nsteps: ${post.steps.join(' → ')}` : '')
     + (fpsEl.dataset.bisect ? `\n\n${fpsEl.dataset.bisect}` : '');
@@ -1710,10 +1676,28 @@ function perfOverlay(jsMs, subMs) {
     g.fillRect(x, y(v), Math.max(1, W / 600), H - y(v));
   }
 }
+const inRun = () => !starting && !state.over && (state.playing || !!state.asc) && $('screen').hidden && !document.querySelector('#wres, #spres');
+const controls = installPause({
+  canPause: inRun,
+  escTaken: () => !!state.asc?.takesEsc?.(), // (the finale: Esc skips it, or shows its buttons)
+  canEnd: () => state.playing && !state.breaking && !state.ascending && !state.asc,
+  endLabel: () => (state.phase >= 3 ? 'Quit to menu' : 'End this run'),
+  end: () => (state.phase >= 3 ? planetCtx().toMenu() : endRun(false, 'Run ended')),
+  resumed: () => timer.update(), // (the time spent paused is dropped, not played)
+  redraw: () => { const d = state.draft; state.draft = d || []; try { frame(0, 0); } finally { state.draft = d; } }, // (one still picture at the new window size: a draft's frame is the step that moves nothing)
+  ability: useAbility,
+  back: () => { if (state.asc?.takesEsc?.()) { state.asc.escape(); return true; } for (const p of ['shop', 'book']) if (!$(p).hidden) { $(p).hidden = true; return true; } return false; },
+  muted: () => muted, toggleMute: muteToggle,
+  autoPause: !BOT && !/[?&]nopause\b/.test(location.search) && (!navigator.webdriver || /[?&]autopause\b/.test(location.search)),
+});
+$('helpBtn').onclick = () => controls.help();
 const menuGate = frameGate(Math.min(30, FPS_CAP || 30));
 const gate = frameGate(); // (phones: at most 60 rendered frames a second, whatever the panel's refresh rate; ?fpscap=N)
 let lastPhase = 0;
 renderer.setAnimationLoop((now) => {
+  controls.tick(now ?? performance.now(), state);
+  if (!state.playing || state.phase >= 3) setHidden(abilBox(), true); // (hud() only runs in the town and the country: the button stayed up over the menu, the planet and space)
+  if (pause.on) return;
   if (window.__pause) return; // (dev: step with __tick / __snap)
   const preview = !state.playing && !state.over && !starting && !state.asc && state.phase === 1;
   if (!(preview ? menuGate : gate)(now ?? performance.now())) return;
@@ -2045,6 +2029,7 @@ function frame(dt, wallDt = dt) {
     state.comboT = 0.9 + m.comboT + (state.happy > 0 ? 0.3 : 0);
     state.bonus += Math.min(state.combo - 1, 8) * m.comboPay; // long chains are fun, not a money printer
     if (state.combo >= 3) combo(state.combo);
+    powerups.onCombo?.(state.combo, hole, state);
     st.maxCombo = Math.max(st.maxCombo, state.combo);
   }
   state.best = Math.max(state.best, hole.r);
@@ -2112,7 +2097,6 @@ function frame(dt, wallDt = dt) {
   if (shadowTick++ % shadowInterval === 0) { followSun(sun, camTarget); sun.shadow.needsUpdate = true; }
   city.shadowCam = sun.shadow.camera; // the batched landmarks pack only what the shadow map can see
   city.cullTraffic(camera); // city-wide traffic: only what the camera or the shadow map sees
-  grass.update(camTarget, camDist / LENS, low, camera);
   setFogRange(camDist);
   viewScale.value = Math.max(1, camDist / 45); // surface detail must reach the ground at every size, or the town goes flat and milky
   post.setViewScale(Math.max(1, camDist / 130)); // (AO reach: only once the camera is really high)
@@ -2120,6 +2104,7 @@ function frame(dt, wallDt = dt) {
   const lodK = city.lodScale ? city.lodScale(hole.r) : 1;
   const sc = sun.shadow.camera, ext = Math.min(Math.max(25, (camDist / LENS) * 0.9), Math.max(40, 38 * lodK));
   if (sc.right !== ext) { sc.left = sc.bottom = -ext; sc.right = sc.top = ext; sc.updateProjectionMatrix(); }
+  city.cullView(camera, sun); // (both cameras are final from here on)
 
   sparks.update(dt);
   debris.update(dt);

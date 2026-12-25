@@ -27,18 +27,6 @@ if (kind === 'fx') {
   db.collapse({ x: 3, z: 0, meta: { tier: 3, height: 6 } }, hole, false);
   for (let i = 0; i < 12; i++) { sp.update(1 / 60); db.update(1 / 60); }
   window.__fxTick = () => { sp.update(1 / 60); db.update(1 / 60); };
-} else if (kind === 'grass') {
-  const { Grass } = await import('./grass.js');
-  const tsl = await import('three/tsl');
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(80, 80).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x3a5a25 }));
-  ground.userData.grassMask = new THREE.MeshBasicNodeMaterial();
-  ground.userData.grassMask.colorNode = tsl.vec4(1, 0, +(q.get('wild') || 0), 1);
-  scene.add(ground);
-  const field = { value: [new THREE.Vector3(3, 3, 1.2), ...Array.from({ length: 4 }, () => new THREE.Vector3())] };
-  const grass = new Grass(renderer, [ground], 60, field, { density: +(q.get('grass') || 1) });
-  grass.update(new THREE.Vector3(0, 0, 0), 20, false);
-  scene.add(grass.group);
-  cam.position.set(0, +(q.get('cy') || 14), +(q.get('cz') || 10)); cam.lookAt(0, 0, 0);
 } else if (kind === 'trees') {
   const { loadPBR } = await import('./pbr.js');
   await loadPBR();

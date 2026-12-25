@@ -6,11 +6,11 @@ import { MUTATORS, LEGACY, offers } from './modes.js';
 
 const fmt = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 const STARS = [
-  ['The universe in under 30 minutes', (s, t) => t < 1800],
+  ['The universe in under 17 minutes', (s, t) => t < 1020], // (every run took about 21 before the growth rush, so 30 was a free star; a careful bot now takes 16:48-17:17. Stars already banked stay)
   ['A 60-chain', (s) => s.peakChain >= 60],
   ['Eat six rival holes', (s) => s.rivalsEaten >= 6],
   ['Never bitten by a rival', (s) => s.bites === 0],
-  ['Dodge 20 flares, take at most 3 hits', (s) => s.flaresDodged >= 20 && s.flareHits <= 3],
+  ['Dodge 16 flares, take at most 3 hits', (s) => s.flaresDodged >= 16 && s.flareHits <= 3], // (was 20: the tiers are shorter, fewer flares come)
   ['Collect 25 power-ups', (s) => s.powerups >= 25],
 ];
 const CSS = `#spres{position:fixed;inset:0;z-index:41;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 40%,#0a0420cc,#020108f2);font-family:system-ui,sans-serif;color:#eef0ff;padding:16px;overflow:auto;animation:spin 1.4s ease}

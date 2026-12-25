@@ -1,8 +1,8 @@
 // Quality tiers. Decided once at startup (materials are built from it), with a runtime fallback in post.js.
-//   low:    phones, ?low. DPR 1, no AO / bloom / grain, FXAA, 1K shadows, single-projection scans, sparse grass
-//   software: SwiftShader or ?q=software. Lower DPR/pixel budget, no realtime shadows or grass
+//   low:    phones, ?low. DPR 1, no AO / bloom / grain, FXAA, 1K shadows, single-projection scans
+//   software: SwiftShader or ?q=software. Lower DPR/pixel budget, no realtime shadows
 //   medium: integrated GPUs and the WebGL2 fallback. DPR 1, cheap AO, no bloom / grain, FXAA, 1K shadows, single-projection scans
-//   high:   a discrete GPU. DPR climbs toward 1.5 (2 with ?q=high) while frames hold, 2K shadows, full scans, grass receives shadows
+//   high:   a discrete GPU. DPR climbs toward 1.5 (2 with ?q=high) while frames hold, 2K shadows, full scans
 //   safari: its own measured 60 fps settings
 // Override with ?q=software|low|medium|high. `software` also applies automatically to SwiftShader-class renderers.
 const q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('q') : null;
@@ -16,7 +16,7 @@ const forceGL = typeof location !== 'undefined' && /[?&]webgl\b/.test(location.s
 
 // desktop Safari: its WebGPU pays more per pass and per draw than Chrome's, and each watchdog step that rebuilds the post
 // pipeline froze it for seconds (shader recompiles), so it starts on settings measured to hold 60 there (fixed-scene
-// bisect, laptop GPU): 1x, cheap AO (0.35x, 6 samples), bloom, near grass, and the shadow map redrawn every 2nd frame
+// bisect, laptop GPU): 1x, cheap AO (0.35x, 6 samples), bloom, and the shadow map redrawn every 2nd frame
 export const SAFARI = /Safari\//.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua) && !mobile;
 
 /** The WebGL renderer string, probed once. Software and integrated GPUs must not start on the desktop tier. */
@@ -34,8 +34,15 @@ function gpuRenderer() {
 }
 const GPU = gpuRenderer();
 const SOFTWARE = /SwiftShader|llvmpipe|softpipe|Microsoft Basic|VirtualBox|VMware|SVGA3D/i.test(GPU);
-// Intel UHD / HD / Iris and the phone GPUs. Bare "Intel" would also match Arc, which is a discrete card.
-const INTEGRATED = /UHD Graphics|HD Graphics|Iris|Mali-|Adreno|PowerVR|VideoCore|Tegra|Radeon\(TM\) Graphics/i.test(GPU);
+// GPUs that can't carry the high tier: Intel UHD / HD / Iris and the Arc graphics built into Core Ultra chips ("Arc
+// Graphics", "Arc 140V"; an Arc A770 or B580 is a card and stays on high), AMD's laptop graphics ("Radeon Graphics",
+// "Vega 8 Graphics", "780M"; every RX card stays on high), entry GeForce chips (MX, GT, 940M) and the phone GPUs.
+const INTEGRATED = new RegExp([
+  /UHD Graphics|HD Graphics|Iris|Mali-|Adreno|PowerVR|VideoCore|Tegra/,
+  /Intel(?:\(R\))? (?:Arc(?:\(TM\))? )?(?:Graphics|1[34]0[TV])/,
+  /Radeon(?:\(TM\))? (?:(?:RX )?Vega (?:[36-9]|1[01]) |R[2-7] )?Graphics|Radeon(?:\(TM\))? [6-8]\d0M\b/,
+  /GeForce (?:MX ?\d|GT \d|9[1-4]0M)/,
+].map((r) => r.source).join('|'), 'i').test(GPU);
 // no WebGPU API at all: the game will be on the WebGL2 fallback, which cannot afford the high tier
 const NO_WEBGPU = typeof navigator !== 'undefined' && !navigator.gpu;
 const mem = nav.deviceMemory || 0;
@@ -48,19 +55,18 @@ function autoTier() {
 }
 export const TIER = q === 'software' || SOFTWARE ? 'low' : ['low', 'medium', 'high', 'safari'].includes(q) ? q : autoTier();
 
-// grassShadow: blades sample the shadow map. Off wherever the shadow pass is already the thing missing 60 fps.
 const TIERS = {
-  low: { dpr: 1, ao: false, aoRes: 0.25, aoSamples: 4, bloom: false, aa: 'fxaa', shadow: 1024, grass: 0.18, grassFar: false, grassShadow: false, surface: 'lite', terrainStep: 3, trees: 0.55, grain: false, shadowEvery: 2, minCasterTier: 1 },
-  medium: { dpr: 1, ao: true, aoRes: 0.25, aoSamples: 6, bloom: false, aa: 'fxaa', shadow: 1024, grass: 0.5, grassFar: false, grassShadow: false, surface: 'lite', terrainStep: 2, trees: 0.7, grain: false, shadowEvery: 2, minCasterTier: 1 },
-  safari: { shadowEvery: 3, minCasterTier: 1.5, dpr: 1, ao: true, aoRes: 0.35, aoSamples: 6, bloom: true, aa: 'smaa', shadow: 2048, grass: 0.7, grassFar: false, surface: 'full', terrainStep: 2, trees: 0.8, grain: true },
-  high: { shadowEvery: 2, dpr: 2, ao: true, aoRes: 0.35, aoSamples: 8, bloom: true, aa: 'smaa', shadow: 2048, grass: 1, grassFar: true, surface: 'full', terrainStep: 2, trees: 1, grain: true },
+  low: { dpr: 1, ao: false, aoRes: 0.25, aoSamples: 4, bloom: false, aa: 'fxaa', shadow: 1024, surface: 'lite', terrainStep: 3, trees: 0.55, grain: false, shadowEvery: 2, minCasterTier: 1 },
+  medium: { dpr: 1, ao: true, aoRes: 0.25, aoSamples: 6, bloom: false, aa: 'fxaa', shadow: 1024, surface: 'lite', terrainStep: 2, trees: 0.7, grain: false, shadowEvery: 2, minCasterTier: 1 },
+  safari: { shadowEvery: 3, minCasterTier: 1.5, dpr: 1, ao: true, aoRes: 0.35, aoSamples: 6, bloom: true, aa: 'smaa', shadow: 2048, surface: 'full', terrainStep: 2, trees: 0.8, grain: true },
+  high: { shadowEvery: 2, dpr: 2, ao: true, aoRes: 0.35, aoSamples: 8, bloom: true, aa: 'smaa', shadow: 2048, surface: 'full', terrainStep: 2, trees: 1, grain: true },
 };
 
-export const Q = { tier: TIER, software: q === 'software' || SOFTWARE, shadowEvery: 1, minCasterTier: 0, grassShadow: true, ...TIERS[TIER] };
+export const Q = { tier: TIER, software: q === 'software' || SOFTWARE, shadowEvery: 1, minCasterTier: 0, ...TIERS[TIER] };
 if (Q.software) Object.assign(Q, {
   pixelBudget: 300_000,
   dpr: Math.min(0.65, Math.sqrt(300_000 / ((innerWidth || 1) * (innerHeight || 1)))),
-  shadow: 512, grass: 0, grassFar: false, grassShadow: false, ao: false, bloom: false, aa: 'fxaa', grain: false,
+  shadow: 512, ao: false, bloom: false, aa: 'fxaa', grain: false,
 });
 // Phones start at 1x (look.js) and may climb to 1.5x while frames hold 60: on a 2.6x screen 1x is soft, and the
 // governor below steps back down (and remembers) as soon as the extra pixels cost frames.
@@ -112,7 +118,7 @@ export const FEATURE_STEPS = [
   ['shafts', 'light shafts off', (o) => o.shafts],
   ['aoBloomRes', 'AO and bloom at lower resolution', (o) => o.ao || o.bloom],
   ['shadow3', 'shadows every 3rd frame', (o) => o.shadowEvery < 3],
-  ['lowSpec', 'half grass, no LOD0, fewer particles', () => true],
+  ['lowSpec', 'no LOD0, fewer particles', () => true],
   ['ao', 'AO off', (o) => o.ao],
   ['bloom', 'bloom off', (o) => o.bloom],
   ['grain', 'grain off', (o) => o.grain],
