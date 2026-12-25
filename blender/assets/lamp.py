@@ -5,11 +5,11 @@ DETAIL = 1.0
 
 
 def build():
-    p = [lathe('pole', [(0.0, 0.0), (0.2, 0.0), (0.2, 0.08), (0.12, 0.14), (0.1, 0.35), (0.06, 0.45), (0.055, 2.9),
-                        (0.08, 2.95), (0.0, 2.97)], color='navy', seg=12),
-         cyl('arm', 0.04, 0.55, loc=(0, 0, 2.85), color='navy', rot=(0, math.pi / 2, 0), seg=8, bev=0),
-         lathe('shade', [(0.0, 3.1), (0.06, 3.09), (0.22, 2.96), (0.26, 2.9), (0.0, 2.9)], loc=(0.55, 0, -0.08), color='navy', seg=16),
-         cyl('brass_ring', 0.264, 0.035, loc=(0.55, 0, 2.81), color='gold', seg=16, bev=0),
-         cyl('collar', 0.086, 0.09, loc=(0, 0, 0.39), color='gold', seg=12, bev=0),
-         sphere('bulb', 0.12, loc=(0.55, 0, 2.8), color='glow', seg=10, scale=(1, 1, 0.7))]
-    return finish(join(p, 'lamp'), tier=0.3, mass=0.1)
+    # few, fat parts: there are ~230 lamps in a town and past 15 m only the LODs are drawn, so the shade must survive them
+    p = [lathe('pole', [(0.2, 0.0), (0.2, 0.09), (0.11, 0.17), (0.09, 0.42), (0.06, 0.5), (0.07, 2.93), (0.0, 2.98)], color='navy', seg=6),
+         tube('arm', (0, 0, 2.86), (0.5, 0, 2.94), r=0.045, color='navy', seg=6),
+         lathe('shade', [(0.0, 3.1), (0.12, 3.06), (0.25, 2.89)], loc=(0.55, 0, -0.08), color='navy', seg=10),
+         lathe('ring', [(0.25, 2.815), (0.264, 2.755), (0.2, 2.74)], loc=(0.55, 0, 0), color='gold', seg=12),
+         lathe('bulb', [(0.2, 2.76), (0.13, 2.7), (0.0, 2.68)], loc=(0.55, 0, 0), color='glow', seg=10),
+         lathe('collar', [(0.1, 0.38), (0.11, 0.43), (0.08, 0.52)], color='gold', seg=6)]
+    return finish(join(p, 'lamp'), tier=0.3, mass=0.1, lod=[0.53, 0.43])

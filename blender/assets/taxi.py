@@ -1,15 +1,15 @@
 from kit import *
 
 
-DETAIL = 0.85
+DETAIL = 1.0
 
 
 def build():
-    p = car(4.3, 2.0, 'butter', roof='butter')
-    for i in range(10):  # checker band on the doors only (not across the roof)
-        for j, z in enumerate((0.72, 0.84)):
-            for sd in (-1, 1):
-                p.append(box(f'chk{i}{j}{sd}', (0.16, 0.03, 0.12), loc=(-1.6 + i * 0.32 + (j % 2) * 0.16, sd * 1.012, z), color='ink', bev=0.01, seg=1))
-    p += [box('sign', (0.6, 0.3, 0.26), loc=(-0.3, 0, car_top() + 0.18), color='glow', bev=0.08),
-          box('signbase', (0.7, 0.4, 0.06), loc=(-0.3, 0, car_top() + 0.03), color='ink', bev=0.02)]
-    return finish(join(p, 'taxi'), mass=8.592)
+    # checker band painted into the doors and fenders (raised blocks here read as a ragged row of dots from above)
+    s = 0.24
+    cuts = [round((i - 5) * s, 3) for i in range(11)]
+    p = car(4.3, 2.0, 'butter', tyre=0.4108, roof='butter', cuts=cuts,
+            side=lambda x, k: None if abs(x) > 5 * s else ('ink', 'white')[(int(x / s + 50) + k) % 2])
+    p += [box('signbase', (0.5, 0.86, 0.08), loc=(-0.3, 0, car_top() + 0.03), color='butter', bev=0.02, seg=1),  # body colour: a dark base edge shows as a dashed line behind the sign
+          box('sign', (0.32, 0.74, 0.25), loc=(-0.3, 0, car_top() + 0.18), color='glow', bev=0.07, seg=2)]
+    return finish(join(p, 'taxi'), mass=8.592, lod=[0.5, 0.36])

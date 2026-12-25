@@ -71,10 +71,14 @@
   "kind": "unit",
   "height": 3.6,
   "unit": "truck",
-  "tris": 10612,
-  "lodTris": 2652,
-  "lod2Tris": 848,
-  "bytes": 75500,
+  "lod": [
+   0.5,
+   0.2
+  ],
+  "tris": 4334,
+  "lodTris": 2166,
+  "lod2Tris": 928,
+  "bytes": 45484,
   "clips": []
  },
  "baggage_tug": {
@@ -340,13 +344,17 @@
   "mass": 9,
   "kind": "prop",
   "height": 1.844,
+  "lod": [
+   0.5,
+   0.36
+  ],
   "pack": "events",
   "event": "carshow",
   "rare": true,
-  "tris": 33884,
-  "lodTris": 8470,
-  "lod2Tris": 5728,
-  "bytes": 270548,
+  "tris": 4964,
+  "lodTris": 2482,
+  "lod2Tris": 1786,
+  "bytes": 51296,
   "clips": []
  },
  "control_tower": {
@@ -386,10 +394,14 @@
   "mass": 112.546,
   "kind": "prop",
   "height": 6.3,
-  "tris": 8192,
-  "lodTris": 3248,
-  "lod2Tris": 3134,
-  "bytes": 90808,
+  "lod": [
+   0.45,
+   0.4
+  ],
+  "tris": 5988,
+  "lodTris": 2694,
+  "lod2Tris": 2630,
+  "bytes": 67380,
   "clips": []
  },
  "cracker": {
@@ -1064,13 +1076,17 @@
   "mass": 8,
   "kind": "prop",
   "height": 1.47,
+  "lod": [
+   0.5,
+   0.36
+  ],
   "pack": "events",
   "event": "carshow",
   "rare": true,
-  "tris": 37204,
-  "lodTris": 9300,
-  "lod2Tris": 7468,
-  "bytes": 304352,
+  "tris": 5200,
+  "lodTris": 2600,
+  "lod2Tris": 1872,
+  "bytes": 56544,
   "clips": []
  },
  "supertall": {

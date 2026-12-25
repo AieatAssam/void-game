@@ -261,7 +261,9 @@ function buildToy(mat, { ground = false, holes = null, seed = float(instanceInde
   mat.metalnessNode = ground ? select(sw.equal(21), float(0.6), orm.b) : select(sw.equal(SW.steel).and(plateOK.not()), float(0.85), orm.b);
   if (coat && full) { // (only what wears one: a second specular lobe and a sheen lobe cost every pixel of every prop otherwise)
     // vehicles: glossy clearcoat over the body paint
-    mat.clearcoatNode = select(paint.and(isVehicle), float(1), float(0));
+    // (faded out edge-on: at a grazing angle the coat takes all the light from the paint and left a dotted dark line along roof edges)
+    const facing = clamp(dot(normalize(normalViewGeometry), normalize(positionView.negate())), 0, 1);
+    mat.clearcoatNode = select(paint.and(isVehicle), smoothstep(0.05, 0.3, facing), float(0));
     mat.clearcoatRoughnessNode = float(0.06);
     // fabric (tents, awnings, bunting, the balloon float): a soft sheen lobe on the cloth
     if (!OFF.has('sheen')) mat.sheenNode = select(isFabric.and(paint), pal.rgb.mul(0.7), vec3(0));

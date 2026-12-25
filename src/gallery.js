@@ -17,6 +17,9 @@ table.receiveShadow = true;
 scene.add(table);
 
 const assets = await loadAll(undefined, { packs: location.search.includes('packs') });
+// ?lod=1 / ?lod=2: the decimated copies, which is what the game draws past 15 m (and all the low tier ever loads)
+const LOD = +new URLSearchParams(location.search).get('lod') || 0;
+if (LOD) for (const a of Object.values(assets)) a.scene = [a.scene, a.lod, a.lod2][LOD];
 glow.value = applyTime(look, renderer, new URLSearchParams(location.search).get('time') || 'golden').glow;
 const mixers = [];
 const list = document.getElementById('list');
@@ -34,7 +37,7 @@ for (const a of sorted) {
     mixers.push(m);
   }
   const b = document.createElement('button');
-  b.innerHTML = `<span>${a.name} <small>${a.meta.kind} · tier ${a.meta.tier}</small></span><small>${(a.meta.tris / 1000).toFixed(1)}k △ ${a.clips.length ? '▶' : ''}</small>`;
+  b.innerHTML = `<span>${a.name} <small>${a.meta.kind} · tier ${a.meta.tier}</small></span><small>${([a.meta.tris, a.meta.lodTris, a.meta.lod2Tris][LOD] / 1000).toFixed(1)}k △ ${a.clips.length ? '▶' : ''}</small>`;
   b.onclick = () => focus(a, b);
   list.append(b);
 }
