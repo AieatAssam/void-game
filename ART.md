@@ -99,10 +99,9 @@ Objects still darken over their bottom 0.7 m (grounding) and sit on soft contact
 - **Trees and bushes** (`src/vegetation.js`): grown procedurally — tapered bark tubes with root flare, branches, and lobed crowns
   of leaf-cluster cards (composited from scanned leaves) with canopy-shaped normals, per-card occlusion and back-lit translucency.
   Three variants x three LODs per species; the game keeps each model's size (tier/height).
-- **Grass** (`src/grass.js`): a top-down mask pass records where grass grows, the ground height and how wild it is; blades are
-  fully procedural (hashed from the instance index in camera-snapped patches). Short lawns in town, tall meadow outside.
-- **Wind**: one travelling-gust field bends trunks, flutters leaves and waves the grass; the hole makes everything near it thrash,
-  and grass leans into its suction.
+- **Grass** is texture, not geometry: lawns are the grass scan with a stronger bump, and the meadow round the town adds a small
+  baked tile of grass tufts (`turfMap` in `src/pbr.js`: slope, brightness, dry straw) that fades out with distance.
+- **Wind**: one travelling-gust field bends trunks, and flutters leaves; the hole makes everything near it thrash.
 
 ## Lighting and post
 Physical (Preetham) sky; the IBL is the same sky PMREM-filtered per time of day. Sun shadows are 4096² PCF, snapped to texels.
@@ -111,7 +110,7 @@ light shafts (golden hour + dusk, high tier: sky and hot pixels radially blurred
 ACES filmic -> S-curve -> per-time-of-day 3D LUT (split toning, saturation, contrast) -> SMAA -> vignette, fringe, grain.
 Each time of day meters its own exposure, like a camera. AgX was compared with ACES per preset: it greys the saturated toy
 paint in the brights, so ACES stays and the LUTs carry the look.
-High tier also gets parallax occlusion on flat ground (10 steps), a curvature cavity term on props, and window interiors;
+High tier also gets a curvature cavity term on props, and window interiors;
 props get a small per-instance warm/cool and value jitter so repeats aren't clones.
 
 ## Time of day

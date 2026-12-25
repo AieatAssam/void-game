@@ -9,7 +9,7 @@ try {
   for (const [tier, radius] of [[1, 50_000], [3, 500_000]]) {
     const page = await browser.newPage({ viewport: { width: 640, height: 400 } });
     page.on('pageerror', (e) => console.error('pageerror', e.message.slice(0, 300)));
-    await page.goto(`${root}?planet&seed=7&r=${radius}&webgl&q=low&grass=0&nothumbs`);
+    await page.goto(`${root}?planet&seed=7&r=${radius}&webgl&q=low&nothumbs`);
     await page.waitForFunction(() => window.__planet?.run && window.__threat?.force && window.__planetSteer, null, { timeout: 900000 });
     for (const policy of cases) {
       const result = await page.evaluate(({ policy, radius }) => {

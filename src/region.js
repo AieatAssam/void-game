@@ -679,14 +679,7 @@ export class Region extends City {
         if (m.userData.proxy) m.userData.proxy.visible = false;
       }
     }
-    // the land: the cutting material only on sectors an open hole overlaps (tile GPUs keep hidden-surface removal elsewhere)
-    const t = this.terrain;
-    for (const m of t.sectors) {
-      const sp = m.geometry.boundingSphere;
-      let cut = false;
-      for (const h of this.holeField.value) if (h.z > 0 && (h.x - sp.center.x) ** 2 + (h.y - sp.center.z) ** 2 < (sp.radius + h.z + 2) ** 2) { cut = true; break; }
-      m.material = cut ? t.cutMat : t.solidMat;
-    }
+    this.terrain.cutHoles();
   }
 
   /**
@@ -771,6 +764,5 @@ export class Region extends City {
     super.dispose();
     this.roadsMesh.geometry.dispose();
     this.roadMat.dispose();
-    this.terrain.cutMat?.dispose();
   }
 }

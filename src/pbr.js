@@ -7,7 +7,7 @@ import { Q } from './quality.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import {
   texture, vec2, vec3, vec4, float, abs, pow, dot, cross, dFdx, dFdy, sign, max, positionView, normalViewGeometry, uniformArray,
-  mx_noise_float, time, cos, sin, select, Fn, Loop, normalize, cameraPosition,
+  mx_noise_float, time, cos, sin, select,
 } from 'three/tsl';
 
 export const LAYERS = ['plaster', 'asphalt', 'concrete', 'grass', 'paving', 'sand', 'dirt', 'brick', 'wood', 'foliage', 'metal',
@@ -179,8 +179,8 @@ const surfaceBasis = () => {
  * layer: int node, scale: repeats per metre. Returns { col, rough, height, ao, grad } where grad is the
  * view-space surface gradient of the layer's relief (subtract it from the normal, scaled by strength).
  */
-export const triplanar = (p, n, layer, scale, topOnly = false) =>
-  (Q.surface === 'lite' ? dominantPlanar(p, n, layer, scale) : topOnly ? topPlanar(p, layer, scale) : fullTriplanar(p, n, layer, scale));
+export const triplanar = (p, n, layer, scale, topOnly = false, oneAxis = false) =>
+  (Q.surface === 'lite' || oneAxis ? dominantPlanar(p, n, layer, scale) : topOnly ? topPlanar(p, layer, scale) : fullTriplanar(p, n, layer, scale));
 
 /**
  * Top-down projection only, for surfaces known to face straight up (ground triangles whose normals are all within ~10 degrees
@@ -307,6 +307,49 @@ const meadow = meadowNoise();
 export const macro = (pw, freq = 0.035) => texture(meadow, pw.xz.mul(freq / 64)).r;
 
 
+export const TURF_TILE = 6; // metres
+/**
+ * Meadow turf close up, baked once: tufts of tapered blades drawn from above into one small tile. RG = slope of their
+ * relief (the bump map), B = brightness (dark roots, sunlit tips; 0.5 = leave the ground as it is), A = straw.
+ * One mip-mapped fetch stands in for tens of thousands of real blades.
+ */
+export const turfMap = (() => {
+  const n = 512, px = n / TURF_TILE, H = new Float32Array(n * n), lum = new Float32Array(n * n).fill(1), straw = new Float32Array(n * n);
+  let seed = 90210;
+  const r = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296);
+  const blade = (x0, y0, ang, len, wid, bright, dry) => {
+    const dx = Math.cos(ang), dy = Math.sin(ang), steps = Math.ceil(len * 2), bow = (r() - 0.5) * 0.5;
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps, w = wid * (1 - t * 0.85), cx = x0 + (dx - dy * bow * t) * len * t, cy = y0 + (dy + dx * bow * t) * len * t;
+      for (let j = Math.floor(cy - w); j <= cy + w; j++) for (let i = Math.floor(cx - w); i <= cx + w; i++) {
+        const d = Math.hypot(i - cx, j - cy) / w;
+        if (d > 1) continue;
+        const k = ((j % n) + n) % n * n + ((i % n) + n) % n, h = (0.25 + 0.75 * Math.sin(t * 2.2)) * (1 - d * d * 0.7);
+        if (h <= H[k]) continue; // (the higher blade is the one seen)
+        H[k] = h; lum[k] = 0.55 + bright * t; straw[k] = dry * t;
+      }
+    }
+  };
+  for (let c = 0; c < 760; c++) {
+    const x = r() * n, y = r() * n, lush = r(), count = 3 + Math.floor(r() * 4);
+    for (let b = 0; b < count; b++) blade(x + (r() - 0.5) * 5, y + (r() - 0.5) * 5, r() * 6.2832, (0.07 + 0.11 * r()) * px, 1.1 + r() * 0.6, 0.45 + 0.4 * lush, r() < 0.35 ? 1 : 0);
+  }
+  const data = new Uint8Array(n * n * 4), at = (x, y) => H[((y + n) % n) * n + ((x + n) % n)], q = (v) => Math.max(0, Math.min(255, Math.round(127.5 + v * 127.5)));
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const k = y * n + x;
+    data[k * 4] = q((at(x + 1, y) - at(x - 1, y)) * 0.4); data[k * 4 + 1] = q((at(x, y + 1) - at(x, y - 1)) * 0.4);
+    data[k * 4 + 2] = Math.min(255, lum[k] * 127.5); data[k * 4 + 3] = straw[k] * 255;
+  }
+  const t = new THREE.DataTexture(data, n, n);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.anisotropy = 4;
+  t.needsUpdate = true;
+  return t;
+})();
+
 /** View-space surface gradient for a tangent-space normal sample on real UVs (no tangents needed). */
 export const uvGrad = (nm, uvNode, strength = 1) => {
   const { r1, r2 } = surfaceBasis();
@@ -334,30 +377,5 @@ export const brushedGrad = (p, amp = 0.0009) => {
   const grain = mx_noise_float(vec3(p.x.mul(3), p.y.mul(420), p.z.mul(3))).mul(0.6).add(0.7);
   return gY.mul(d1.add(d2).mul(grain).mul(amp));
 };
-
-/**
- * Parallax occlusion for flat ground (world xz): march `steps` layers down the scan's height (RHA .y) along the
- * view ray and return the world-space xz offset of the visible point. depth: relief depth in metres.
- * Fixed step count (no early exit) keeps texture sampling in uniform control flow for WGSL.
- */
-export const pomOffset = (pw, layer, scale, steps, depth) => Fn(() => {
-  const V = normalize(cameraPosition.sub(pw));
-  const step = V.xz.div(max(V.y, 0.3)).mul(depth).div(steps).negate();
-  const off = vec2(0).toVar(), prev = vec2(0).toVar();
-  const layerD = float(0).toVar(), h = float(0).toVar(), hPrev = float(0).toVar();
-  h.assign(float(1).sub(texture(pbrRha, pw.xz.mul(scale)).depth(layer).y));
-  Loop(steps, () => {
-    const below = layerD.lessThan(h);
-    prev.assign(select(below, off, prev));
-    hPrev.assign(select(below, h.sub(layerD), hPrev));
-    off.assign(select(below, off.add(step), off));
-    layerD.assign(select(below, layerD.add(1 / steps), layerD));
-    h.assign(float(1).sub(texture(pbrRha, pw.xz.add(off).mul(scale)).depth(layer).y));
-  });
-  // refine between the last two layers (linear occlusion mapping)
-  const after = h.sub(layerD), before = hPrev;
-  const w = after.div(after.sub(before).min(-1e-4)).clamp(0, 1);
-  return off.mix(prev, w);
-})();
 
 if (typeof window !== 'undefined') window.__pbr = () => ({ pbrCol, pbrNrm, pbrRha, layerMean, compression: COMPRESSION }); // tools/tests

@@ -96,21 +96,21 @@ Controls: mouse, touch-drag or WASD · Space / right-click / `E` fire abilities 
   at golden hour and dusk, SMAA, vignette, lens fringe and film grain. Fair rides, festoons and runway lights run chase patterns
   that bloom; fireworks are GPU particles.
 - **Materials:** 16 CC0 scanned PBR materials from [Poly Haven](https://polyhaven.com) (asphalt, paving, grass, brick, roof tiles, bark,
-  rock…) packed into texture arrays. Every palette swatch maps to a scan, projected triplanar with tangent-free surface-gradient
-  normal mapping, so toy models get real albedo, normal, roughness and AO detail; flat ground gets parallax occlusion on high.
+  rock…) packed into texture arrays. Every palette swatch maps to a scan, projected along the surface with tangent-free surface-gradient
+  normal mapping, so toy models get real albedo, normal, roughness and AO detail.
   Polished metals are smooth with a brushed grain, windows have interior-mapped rooms, cars get clearcoat, fabric gets a sheen
   lobe, flutters in the wind and glows through in the sun; water has depth, waves and shore foam.
 - **Nature:** a heightfield countryside (hills, lakes, a river, farm patchwork behind hedgerows, forests, moss-topped rocks),
   procedurally grown trees and bushes built from leaf-cluster cards cut from [ambientCG](https://ambientcg.com) leaf scans,
-  and GPU grass — hundreds of thousands of procedural blades — all swaying in travelling gusts and thrashing when the hole passes.
+  all swaying in travelling gusts and thrashing when the hole passes. Grass is a bump-mapped turf texture, so it costs no geometry.
 - **Content packs:** the Stage 11 models (fair, airport, railway, county fair, events, chain props, power-ups, the duck) live in
   `public/models/packs.json` and download per city (`loadPack()`), behind the staged loading screen, so a run only fetches the
   districts it has.
 - **Art:** ~130 models (detailed toy people with a GPU walk cycle, AAA-detailed toy cars), all procedural Blender Python scripts (`blender/assets/*.py`) driven through **Blender MCP**. One shared palette atlas + roughness/metalness atlas, so the whole city is one material; chrome, glass and gold are real metals/gloss.
 - **Performance:** every model ships 3 LODs (full, ~25%, ~8% via meshoptimizer). The city is instanced per asset per 40 m chunk and culled; far chunks drop to LOD2 and stop casting shadows.
-- **Quality tiers:** tablets and phones start on `low` (1x resolution, single-projection texture sampling, lighter AO, sparse grass, no full-detail models
-  downloaded) and keep the full look; desktops start on `high`. A watchdog sheds the least visible cost first if the frame rate drops
-  (resolution, AO resolution, grass, then AO and bloom). Force a tier with `?q=low|medium|high`; `?fps` shows a live performance overlay.
+- **Quality tiers:** tablets and phones start on `low` (1x resolution, single-projection texture sampling, lighter AO, no full-detail models
+  downloaded) and keep the full look; laptops with built-in graphics start on `medium`, other desktops on `high`. A watchdog sheds the least visible cost first if the frame rate drops
+  (resolution, AO resolution, then AO and bloom). Force a tier with `?q=low|medium|high`; `?fps` shows a live performance overlay.
 - **Design rules:** no dead ends — nothing blocks movement, a size-ladder check (`npm run check`) guarantees there's always something slightly smaller to eat, and every hit is capped.
 
 ## Develop
@@ -122,7 +122,7 @@ npm run build        # static site in dist/
 python3 tools/textures.py   # rebuild the PBR texture library in public/tex (Pillow + numpy; downloads CC0 scans)
 ```
 Debug URL flags: `?webgl` (WebGL2 backend), `?seed=7`, `?time=golden|noon|morning|dusk|night`, `?mood=seaside`, `?r=6` (start radius),
-`?view=x,z,dist[,yaw,pitch]` (fixed camera), `?start=beach` (start tile), `?tide` (hold the flood), `?grass=0.5` (blade density),
+`?view=x,z,dist[,yaw,pitch]` (fixed camera), `?start=beach` (start tile), `?tide` (hold the flood),
 `?q=low|medium|high`, `?fps`, `?nopost`, `?noao`, `?low`, `?event=parade|marathon|carshow|ufo&eventAt=5` (force the run's event),
 `?mutator=lowgrav|ducks|mini|night|rush`, `?abil=quake,dash,vortex` (equip abilities), `?allcities`, `?tone=agx`,
 `?noshafts`, `?nolut`, `?off=glass,cav,jit,brush,sheen` (disable new material terms), `?region` (start in Phase 2; with `?r=`

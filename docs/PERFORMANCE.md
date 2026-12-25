@@ -15,8 +15,8 @@ where the browser supports them), so you can see whether a frame is CPU- or GPU-
 | **Frustum culling at the right granularity.** three.js culls per object, so one huge object is never culled, and one `InstancedMesh` spanning the map is culled all-or-nothing. | ➕ **Added.** The countryside terrain was one 1.7 km mesh that the camera and the shadow map always drew in full. It is now 96 m sectors sharing one vertex buffer: 249k → 16k tris in view, 236k → 14k in the shadow pass. City-wide traffic (whole-map instanced meshes, never culled) is now **culled per instance** every frame against the view and shadow frustums: 401k → 54k tris in view, 411k → 64k in the shadow pass. |
 | **GPU-driven culling** (compute shaders writing indirect draws). | Not needed yet. The CPU per-instance pass above does the same job for the one group that needed it, and it works on the WebGL fallback too. |
 | **Shadow budget.** Only near things cast, cheaper geometry for the shadow pass, depth-only shadow shaders. | ✅ Already done: shadow stand-ins at LOD1, 35 m cast distance, depth-only toy shadow shader. ➕ Terrain and traffic now also cull against the shadow camera (above). |
-| **Vegetation LOD: density and geometry falloff.** Fewer, wider, simpler blades with distance. | ➕ **Added.** Far-ring blades are one triangle instead of five. Pulled back, blades thin out and widen to keep the same coverage (a 4–6 m hole draws about a third of the blades it did). ✅ Already done: grass only in cells that contain lawn, inside the view and the fade radius. |
-| **Avoid fragment `discard` on tile-based GPUs** (Apple): it switches off hidden-surface removal. | ✅ Previous pass: grass and hole-free ground chunks draw without it. |
+| **Vegetation LOD: density and geometry falloff.** Fewer, wider, simpler blades with distance. | Superseded: the blades are gone. Grass is a bump-mapped texture (see "Lighter shaders" below). |
+| **Avoid fragment `discard` on tile-based GPUs** (Apple): it switches off hidden-surface removal. | ✅ Previous pass: hole-free ground chunks draw without it. |
 | **Dynamic resolution before feature cuts.** | ✅ Previous pass. |
 | **Keep the CPU side lean.** Stable object shapes, no per-frame garbage, no repeated maths in hot loops. | ➕ **Added.** Entities are created with one fixed shape (`src/entity.js`), so V8's inline caches stay monomorphic, and the hole radius is cached: the game step went 7.2 → 5.1 ms at a 2 m hole and 10.3 → 6.9 ms at 6 m, including the new collision step. |
 | **Occlusion culling** (hardware queries). | Not worth it here: a top-down camera over a flat city hides very little behind anything. |
@@ -38,7 +38,7 @@ steady state after 12 s of play, dev and production builds. Two fixes, one open 
 Other readings: low tier holds 60 fps (vsync) on this Mac; late game (hole ≈ 9 m) holds 60 with a handful of
 slow frames; grass costs little. The "Multiple instances of Three.js" warning is dev-server only (Vite pre-bundling);
 the production build loads one copy. The overlay's GPU ms is not trustworthy on this setup (it reads 30–90 ms while
-holding 60 fps): judge GPU headroom by fps with features toggled (`?noao`, `?noshafts`, `?grass=0`, `?q=`).
+holding 60 fps): judge GPU headroom by fps with features toggled (`?noao`, `?noshafts`, `?q=`).
 
 ## Phase 2 (the region)
 
@@ -113,9 +113,9 @@ Without the limiter the finale clipped (+0.8 dBFS); the finale's own bus also by
 - `?fps`: frame rate, CPU split (game logic / render submission), GPU time, draws, triangles, tier, dynamic-resolution steps.
 - `?nowatch`: turns off the automatic quality fallback, so the numbers you see are for the tier you picked.
 - `?q=high|medium|low`: pick the tier.
-- `?noao`, `?noshafts`, `?nopost`, `?grass=0`, `?off=pom,cav,...`: switch single features off to find the cost.
+- `?noao`, `?noshafts`, `?nopost`, `?off=cav,dom,...`: switch single features off to find the cost.
 
-If the overlay's GPU time is close to the frame time, the GPU is the limit: try `?grass=0` and `?off=pom` to see
+If the overlay's GPU time is close to the frame time, the GPU is the limit: try `?q=medium` and `?noao` to see
 which feature costs most. If CPU time is close, it's the game logic or draw submission: compare the two CPU numbers.
 
 ## Sources

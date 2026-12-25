@@ -5,6 +5,7 @@ import { uniform, float, positionWorld, cameraPosition, exp, max, dot, normalize
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { Q } from './quality.js';
 
+export const SHADOW_LAYER = 1; // shadow-only stand-in meshes: the sun's shadow camera sees this layer, the view camera doesn't
 export const COLORS = { sky: 0xf4dcc0, ground: 0xe6cfa7, void: 0x1a0f3a, lilac: 0xb58cff };
 
 // sun: colour/intensity (lux-ish, AgX tonemapped), elev/azim in degrees; sky: Preetham turbidity/rayleigh;

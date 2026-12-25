@@ -4,7 +4,8 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uniformArray, uv, vec4, length, smoothstep, pow, float, dot, If, Discard, positionWorld } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { groundMaterial, groundMaskMaterial, crumbleMaterial } from './surface.js';
+import { groundMaterial, crumbleMaterial } from './surface.js';
+import { SHADOW_LAYER } from './look.js';
 import { Terrain } from './terrain.js';
 import { planEvent } from './events.js';
 import { MAX_HOLES } from './hole.js';
@@ -23,7 +24,6 @@ function upload(attr, n) {
   attr.addUpdateRange(0, n);
   attr.needsUpdate = true;
 }
-export const SHADOW_LAYER = 1; // shadow-only stand-in meshes: the sun's shadow camera sees this layer, the view camera doesn't
 const CHUNK = 40;
 const LOD_DIST = [15, 60]; // metres from camera to chunk edge: beyond [0] draw LOD1, beyond [1] LOD2
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion();
@@ -1075,11 +1075,6 @@ export class City {
     this.batchClones();
     this.buildScenery();
     this.shadowProxies();
-    // what the grass mask pass rasterises (src/grass.js)
-    const lawnMask = groundMaskMaterial(0, 1);
-    this.groundMeshes = this.meshes.filter((m) => m.userData.ground);
-    for (const m of this.groundMeshes) m.userData.grassMask = lawnMask;
-    this.groundMeshes.push(this.field); // terrain brings its own meadow mask
     // contact shadows under every small/medium thing (buildings already cast real shadows)
     const aoList = this.entities.filter((e) => e.meta.tier < 6 && !e.mover?.crumb); // (Phase 2 crumbs: too many, too small)
     this.ao = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), aoMaterial(this.holeField), aoList.length + 64);
@@ -1140,7 +1135,6 @@ export class City {
       this.group.add(mesh);
     }
     this.group.add(this.terrain.group);
-    this.field = this.terrain.mesh;
     // drifting clouds
     const n = 14;
     // clouds are never seen from the game camera, only their soft shadows drifting over town
