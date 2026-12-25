@@ -33,7 +33,7 @@ steady state after 12 s of play, dev and production builds. Two fixes, one open 
 |---|---|---|
 | **Shadow shaders recompiled every frame (CPU).** three.js keys a shadow-pass render object by *object*, not by geometry group. The tree meshes draw two groups (bark, leaves) with different wind `positionNode`/alpha/side, so the one shared shadow override material flip-flopped between them and its node shader was rebuilt twice per tree per frame: ~6 `NodeBuilder.build` a frame, a third of all main-thread time. | Trees cast through a shadow stand-in (the existing `shadowProxies`) with **one** material for bark and leaves (`vegetation.js`, leaf cards are `aWind.y > 0`), at the LOD they are drawn at. Rule: never let a multi-material mesh cast shadows directly. | render submit 9–17 ms → ~4 ms per frame |
 | **Denoised AO evaluated three times at full res (GPU).** `denoise()` is not a pass: it is inlined (16 depth-aware taps) wherever its result is read, and `lit` fed bloom's input, the light-shaft source and the composite. The shafts also ran a 24-tap radial blur per full-res pixel. | `lit` is baked to a texture once (`convertToTexture`); shaft source and blur run at half res (`post.js`). No visible change (same-frame A/B). | high tier 48 → 58 fps; frames over 20 ms 30% → 3.5% |
-| **First-sight shader builds (open).** three.js puts `object.uuid` in the shader cache key of every `InstancedMesh` (its instancing nodes bind per-object buffers), so each chunk mesh builds its own ~10–30 ms shader the first time it's drawn. Growth reveals new chunks, so the first minute stutters (20–30 frames of 50–130 ms per 25 s at a 1 m hole); steady state has none. | Tried and rejected: warming every mesh at load (~40 s), a wide-frustum `compileAsync` lookahead and nearest-first async prewarm (both *more* long frames: the async compiler still runs on the main thread and warms meshes that are never seen). The real fix is fewer `InstancedMesh` objects: bigger chunks per model, or `BatchedMesh` per material. | — |
+| **First-sight shader builds (fixed since).** three.js named each `InstancedMesh`'s uniform matrix block uniquely, so every chunk mesh built its own shader. | `look.js` puts instance matrices on the vertex-attribute path (`getUniformBufferLimit = () => 0`), where meshes share programs. | Recounted December 2026: walking the hole over the town at 0.6 to 9 m built 12 shader modules and 6 pipelines in total. |
 
 Other readings: low tier holds 60 fps (vsync) on this Mac; late game (hole ≈ 9 m) holds 60 with a handful of
 slow frames; grass costs little. The "Multiple instances of Three.js" warning is dev-server only (Vite pre-bundling);
@@ -69,6 +69,40 @@ What is left is spread out: no single feature stood out above the noise.
 
 Laptop graphics that used to start on the high tier now start on medium: Intel Arc built into Core Ultra, "Intel Graphics", Radeon Vega and
 600M/700M/800M, GeForce MX and GT. `?q=` still overrides.
+
+## CPU, uploads and load time (December 2026)
+
+Profiled with CDP at 4x CPU throttling. Shares and counts are the reliable figures: the machine was heavily loaded.
+
+| Finding | Fix |
+|---|---|
+| **three walked and re-multiplied every mesh, twice a frame.** The town scene holds about 5,600 objects (3,242 of them land sectors); the view and shadow passes each visited all of them. | Meshes that never move sit in `Fixed` groups (`look.js`), which skip the matrix update. `City.cullView` and `Terrain.cull` hide what neither the view nor the shadow map sees, land by blocks of 8 x 8 sectors first. About 250 objects are visited now. |
+| **`DynamicDrawUsage` re-sends the whole buffer at every draw**, changed or not, and drops the update ranges after the first send. | `city.js` and `fx.js` use the default usage, which uploads on `needsUpdate` only. Don't set Dynamic on a buffer that is not rewritten every frame. Contact shadows send only the 64-instance blocks they touched. |
+| **3 to 4 uniform writes per draw.** three sends each changed stretch of an object's small uniform block separately. | `look.js` sends the block once (WebGPU): 500 writes became 147 a frame at the village. |
+| **Unused embedded textures.** Every model carries palette images that `assets.js` replaces; each cost an object URL, a fetch and a decode. | A GLTFLoader plugin skips them: 672 decodes before the menu became 0, and main-thread load work went from 12.0 s to 2.0 s (no throttle, a busy machine, one run each). |
+
+Interleaved pairs, 4x throttle, both builds from the same source snapshot apart from these changes (the snapshot already skipped the textures). "Control" is a second copy of the old build and shows the noise:
+
+| Scene | Before | After | Control |
+|---|---|---|---|
+| Suburb, CPU ms per frame | 20.6 | 15.2 | 22.6 |
+| Town, CPU ms per frame | 22.5 | 14.8 | 27.5 |
+| Village, CPU ms per frame | 34.4 | 21.1 | 34.4 |
+| Capital, CPU ms per frame | 34.7 | 26.1 | 41.9 |
+| Planet, CPU ms per frame | 11.6 | 11.7 (no change) | 10.6 |
+
+The capital figure is the least certain: a separate single profile run there showed no gain (55.5 before, 59.8 after), with the background planet bake in both. Draws and triangles were the same before and after in every bench scene (to within the control's drift). Uploads per frame, from the same profile runs:
+
+| Scene | Data | GPU writes |
+|---|---|---|
+| Town, 1 m hole | 180 to 123 KB | 280 to 199 |
+| Town, 7 m hole | 265 to 205 KB | 471 to 364 |
+| Village | 2,208 to 183 KB | 794 to 328 |
+| Capital | 988 to 352 KB | 1,165 to 483 |
+
+Not worth changing: with a real pointer at 4x throttle, all of `steer()` (rim magnet and aim assist included) costs 0.3 ms of a 37 ms frame in town and 0.4 of 55 ms at the capital. Still open: `project` and `_renderObjectDirect` inside three, and the background planet bake during Phase 2.
+
+**Rules.** `cullView` must run last, once both cameras are final, and `budget()` must run before it each frame: it shows the hidden meshes again. Anything put in a `Fixed` group must not move by its own transform; change its instances instead. Code that writes an instance buffer must set `needsUpdate` (contact shadows: `touch()`), because nothing re-sends it by chance any more.
 
 ## Phase 2 (the region)
 

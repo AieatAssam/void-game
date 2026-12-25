@@ -12,7 +12,7 @@ import {
 import { pbrCol, pbrNrm, pbrRha, waterDetail, WATER_UV_SCALE, causticDetail, CAUSTICS_ENABLED, L, triplanar, waterSlope, macro, turfMap, TURF_TILE } from './pbr.js';
 import { positionGeometry, normalGeometry } from 'three/tsl';
 import { surfaceOn, viewScale, rimCracks, crackCol } from './surface.js';
-import { sunDir, causticDaylight } from './look.js';
+import { sunDir, causticDaylight, Fixed } from './look.js';
 import { Q } from './quality.js';
 import { MAX_HOLES } from './hole.js';
 import { SHADOW_LAYER } from './look.js';
@@ -43,6 +43,8 @@ export class Terrain {
     if (!defer) this.fields = this.layoutFields(r); // (defer: buildGen lays the fields out in slices first)
     if (region) this.prepRegion();
     this.group = new THREE.Group();
+    this.still = new Fixed(); // the land's sectors never move
+    this.group.add(this.still);
     if (!noMesh && !defer) this.build(); // (noMesh: a height probe for planning; defer: the caller runs buildGen in slices)
   }
 
@@ -553,6 +555,8 @@ export class Terrain {
     // the shadow map (which only ever see a small part of the land) frustum-cull the rest. Detail is untouched.
     this.sectors = [];
     this.shadowSectors = [];
+    this.blocks = []; // 8 x 8 sectors each: cull() and cutHoles() rule out whole blocks before looking at a sector
+    const blockAt = new Map();
     const S = this.region ? 192 : 96, buckets = new Map();
     yield;
     for (let t = 0; t < idx.length; t += 6) {
@@ -580,6 +584,11 @@ export class Terrain {
         sg.boundingSphere = sphere;
         return sg;
       };
+      const kb = `${Math.floor((bk.min.x + bk.max.x) / 2 / (S * 8))},${Math.floor((bk.min.z + bk.max.z) / 2 / (S * 8))}`;
+      let block = blockAt.get(kb);
+      if (!block) { blockAt.set(kb, (block = { node: new Fixed(), box: new THREE.Box3(), sphere: new THREE.Sphere(), sectors: [], cut: true })); this.blocks.push(block); this.still.add(block.node); }
+      const sector = { node: new Fixed(), sphere, lands: [], shadow: null }; // (every mesh of a sector has the same bounds)
+      block.box.union(box); block.sectors.push(sector); block.node.add(sector.node);
       const all = bk.idx.flat();
       // a sliver is not worth its own draw call: the next kind up draws the same picture
       for (let kind = 0; kind < 2; kind++) if (bk.idx[kind].length < all.length * 0.15) { bk.idx[kind + 1] = bk.idx[kind + 1].concat(bk.idx[kind]); bk.idx[kind] = []; }
@@ -589,16 +598,21 @@ export class Terrain {
         m.receiveShadow = true;
         m.userData.land = kind;
         this.sectors.push(m);
-        this.group.add(m);
+        sector.lands.push(m); sector.node.add(m);
       });
       if (!Q.software) {
         const m = new THREE.Mesh(part(all, ['position', 'normal']), this.shadowMat);
         m.layers.set(SHADOW_LAYER);
         m.castShadow = true;
         this.shadowSectors.push(m);
-        this.group.add(m);
+        sector.shadow = m; sector.node.add(m);
       }
     }
+    for (const b of this.blocks) for (const q of b.sectors) { // (a sector's box sphere reaches past its box)
+      const c = q.sphere.center, R = q.sphere.radius;
+      b.box.expandByPoint(v.set(c.x - R, c.y - R, c.z - R)); b.box.expandByPoint(v.set(c.x + R, c.y + R, c.z + R));
+    }
+    for (const b of this.blocks) b.box.getBoundingSphere(b.sphere);
     // water: one plane at the global level; the terrain decides where it shows
     const wg = new THREE.PlaneGeometry(3600, 3600, 1, 1).rotateX(-Math.PI / 2);
     if (this.region) wg.scale(3, 1, 3);
@@ -619,9 +633,30 @@ export class Terrain {
 
   /** The land under an open hole is cut (discard); everywhere else it draws without one, so tile GPUs keep hidden-surface removal. */
   cutHoles() {
-    const over = (sp) => this.holes.value.some((h) => h.z > 0 && (h.x - sp.center.x) ** 2 + (h.y - sp.center.z) ** 2 < (sp.radius + h.z + 2) ** 2);
-    for (const m of this.sectors) m.material = (over(m.geometry.boundingSphere) ? this.cutMats : this.solidMats)[m.userData.land];
-    for (const m of this.shadowSectors) m.material = over(m.geometry.boundingSphere) ? this.shadowCutMat : this.shadowMat;
+    const open = this.holes.value.filter((h) => h.z > 0); // (most of the slots are empty)
+    const over = (sp) => {
+      for (const h of open) if ((h.x - sp.center.x) ** 2 + (h.y - sp.center.z) ** 2 < (sp.radius + h.z + 2) ** 2) return true;
+      return false;
+    };
+    for (const b of this.blocks) {
+      const cut = over(b.sphere);
+      if (!cut && !b.cut) continue; // (clear of every hole, now and at the last call)
+      b.cut = cut;
+      for (const q of b.sectors) {
+        const c = cut && over(q.sphere);
+        for (const m of q.lands) m.material = (c ? this.cutMats : this.solidMats)[m.userData.land];
+        if (q.shadow) q.shadow.material = c ? this.shadowCutMat : this.shadowMat;
+      }
+    }
+  }
+
+  /** Hide the land that neither frustum can see (City.cullView; null = not drawn this frame; no view = show everything). */
+  cull(view, shadow) {
+    const sees = (sp) => !view || view.intersectsSphere(sp) || (shadow !== null && shadow.intersectsSphere(sp));
+    for (const b of this.blocks || []) {
+      if (!(b.node.visible = sees(b.sphere))) continue;
+      for (const q of b.sectors) q.node.visible = sees(q.sphere);
+    }
   }
 
   /** Scenery placements for the city to instance: [{ name, x, y, z, rot, s }]. */

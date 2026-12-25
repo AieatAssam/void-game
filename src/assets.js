@@ -38,7 +38,10 @@ function dequantize(geo) {
   }
 }
 
-const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+// Every model is drawn with the shared materials below, so its own embedded palette images (~700 before the menu) are never
+// used. Skipping them saves an object URL, a fetch and an image decode each: most of the main-thread time of a cold load.
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+  .register(() => ({ name: 'VOID_no_textures', loadTexture: () => Promise.resolve(null) }));
 // low tier never draws LOD0, so it downloads only the 25% and 8% models (and uses LOD1 as its "full" model)
 const DIRS = Q.tier === 'low' ? ['lod/', 'lod2/'] : ['', 'lod/', 'lod2/'];
 

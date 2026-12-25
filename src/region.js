@@ -754,8 +754,7 @@ export class Region extends City {
     }
     for (const e of this.fallingCrumbs) this.fall(e, dt, e.eater, eaten);
     this.fallingCrumbs = this.fallingCrumbs.filter((e) => e.alive);
-    for (const mesh of this.dirty) mesh.instanceMatrix.needsUpdate = true;
-    this.dirty.clear();
+    this.flush();
     if ((this.tallyT = (this.tallyT || 0) - dt) <= 0) { this.tallyT = 0.4; this.tally(); }
     return eaten;
   }

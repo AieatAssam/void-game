@@ -29,6 +29,15 @@ if (typeof GPUTexture !== 'undefined' && !GPUTexture.prototype.__noSwizzle) {
   GPUTexture.prototype.__noSwizzle = true;
 }
 
+/** Holds meshes that never move (their instances carry world positions): three would otherwise recompose and multiply the
+ * matrices of ~2,000 of them for the view and again for the shadow pass, every frame. */
+export class Fixed extends THREE.Group {
+  updateMatrixWorld() {
+    if (this.fixedCount === this.children.length) return;
+    this.fixedCount = this.children.length;
+    super.updateMatrixWorld(true);
+  }
+}
 if (typeof location !== 'undefined' && location.search.includes('trace')) THREE.Node.captureStackTrace = true;
 
 export async function createRenderer(canvas) {
@@ -55,6 +64,16 @@ export async function createRenderer(canvas) {
   // 4.6 s, then 200-600 ms at a time as the region revealed. WebGPU creates each pipeline at first draw too.
   // (Only instancing, skinning and draw ranges read this limit.)
   renderer.backend.capabilities.getUniformBufferLimit = () => 0;
+  // An object's uniform block is a few hundred bytes, but three sends each changed stretch of it on its own (3 to 4 writes
+  // per draw, 1,000 a frame at the capital). One write of the whole small block costs the same as one stretch.
+  const bu = renderer.backend.isWebGPUBackend && renderer.backend.bindingUtils;
+  if (bu) {
+    const send = bu.updateBinding;
+    bu.updateBinding = function (binding) {
+      if (binding.updateRanges.length > 1 && binding.buffer.byteLength <= 2048) binding.clearUpdateRanges();
+      send.call(this, binding);
+    };
+  }
   console.info(`renderer: ${renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL2 fallback'}`);
   return renderer;
 }
