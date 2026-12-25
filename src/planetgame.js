@@ -291,7 +291,7 @@ export class PlanetGame {
     // what is under the hole: height x what is left of it
     const here = W.eff(0, 0), Ek = 1 + (W.E - 1) * smooth(40e3, 450e3, r) * P3.heightK; // (A10: the walls and the drag compare the height the player SEES (x E, ramped in), so a summit stays a summit past T1)
     here.e *= Ek;
-    const mult = here.e < D ? 1.1 : 1; // lowlands can speed you up; sea, ridges, wounds and hits never slow steering travel
+    const mult = (here.e < D ? 1.1 : 1) * (W.bite.landAt(W.hdir) < 0 ? state.mods?.sea ?? 1 : 1); // (Undertow: the ocean) lowlands can speed you up; sea, ridges, wounds and hits never slow steering travel
     const speed = P3.speed(r) * mult * (state.frenzy > 0 ? 1.3 : 1) * (state.mods?.speed ?? 1) * (ctx.speedK?.() ?? 1);
     const kick = state.kick || (state.kick = { x: 0, z: 0 });
     // Integrate recoil over the interval, including its exponential decay.

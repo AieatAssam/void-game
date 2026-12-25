@@ -312,3 +312,33 @@ Why the first Moon tuning failed (kept for the record): the hole crosses only ~0
 - T1 on seed 11 is 6.4-9.7 min (target 4-5); T2-T4 stay inside 3-11 min. The T3 / T4 tails shrank: the long ones (T3 14.7-14.8 min on naive seed 7) are the naive bot's, a dodger's worst tier is 10.7 (T2, seed 7).
 - Sweep hygiene: three tabs in parallel stalled a run (a stale finale build attached itself after `reset()`); fixed with an epoch in `finalePrep` / `startFinale1`; sweeps run one tab at a time now.
 - Bots and debug worlds no longer bank (`devRun()` in progress.js): the sweeps leave the save alone.
+
+## Gameplay pass: growth rush, Feast, tidal pull, Undertow
+
+Paired builds from one snapshot of the tree (with and without these changes), headless ticks, `webgl&q=low`, one run per seed and build. Runs of one seed and build are not deterministic, so small differences are noise.
+
+**Cosmos: what was weak.** The growth limit (`minTime`) set the length of every tier: 109-121 s, whoever played. Enough food was eaten after 7-84 s; for the rest of the tier the bar stood at 100% and nothing the player did mattered.
+
+**What changed.** (a) *Growth rush* (`RUSH` in `src/space/extras.js`): eating a rival (+8 s), devouring a storm (+7 s), a siege orb (+5 s) or a power-up (+2 s) doubles the growth limit; a flare, beam or bite ends it; at most 32 s a tier, so a tier cannot drop under about 76 s. (b) The bar shows whichever of food and growth is behind, so it fills when the tier ends. (c) The tidal pull works: its sum was behind a `//` comment and did nothing. It now peaks at about a quarter of top speed at a giant's rim. It traps nobody: on tier 3 (6 runs a build) the longest time without credit was 9.3 s with it, 9.8 s without. (d) The time star is 17 minutes (was 30, which every run met) and the flare star 16 dodges (was 20: shorter tiers bring fewer flares, 19-23 a run for the human bot).
+
+| bot | seed 7 | seed 19 | seed 42 | mean |
+|---|---|---|---|---|
+| human, before | 1246 s | 1242 | 1242 | 1243 |
+| human, after | 1019 | 1008 | 1037 | 1021 |
+| sloppy, before | 1240 | 1247 | 1261 | 1249 |
+| sloppy, after | 1087 | 1073 | 1033 | 1064 |
+
+Tiers now take 77-120 s. A first tuning (power-up +3 s, golden body +2 s) used up the 32 s for both bots (928 s against 965 s), so those grants were cut. The gap between the bots is still small, and reversed on seed 42. Outside a rush the growth limit still sets the pace, so chains and Frenzy rarely shorten a tier.
+
+**Town: Feast.** Combos only paid dust. Now a combo of 15 / 30 / 60 / 100 / 150 / 200 gives 4 s of wider suction and +0.2 belly (10 s apart at least; 6 s with Combo King).
+
+| seed (human bot) | 7 | 11 | 23 | 42 | 99 | 2024 | mean | median |
+|---|---|---|---|---|---|---|---|---|
+| before | 237 s | 538 | 252 | 327 | 636 | 337 | 388 | 332 |
+| after | 332 | 387 | 239 | 261 | 333 | 333 | 314 | 333 |
+
+All won. The mean falls because of the two long runs, the median does not move; the unchanged game gave 330 s and 636 s on seed 99 in two builds, so this shows no harm rather than a gain. In the region Feast cut three seeds from 129 / 176 / 125 s to 108 / 98 / 120 s, a stage that is short already, so it is town only.
+
+**Planet.** The Undertow perk set a number nothing read; it now gives the 20% over the ocean. No other change. The dodging bot is still not faster than the naive one (5.8-6.5 min in 6 runs against 5.1-7.1 in 8): open.
+
+**`rodK` stays 18.** 14 was proposed. A rod costs `min(25%, rodK x income)`; at 13 impacts in 8 runs income was 1.63-2.52% of the hole's area a second. 18 reaches the 25% cap at 1.39%/s and 14 at 1.79%/s: the same hit in 10 of 13, and 23-25% instead of 25% in the other three. To soften rods, lower their cap (the MIRV's is 15%).

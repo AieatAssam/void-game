@@ -257,5 +257,5 @@ export function looseProp(tier, model, b, x, z, A = 0xcfe4ff) {
 }
 
 // Balance (human-like bot suites, docs/PHASE4.md section 5): the scale-aware tiers got denser and longer so each takes minutes, not seconds.
-for (const t of TIERS) t.minTime = 120; // (every tier now, at least 108 s each (G^0.9 at 0.9 x 120 s): the hole crosses a screen in 1.5 s and the field is streamed round it, so travel no longer paces the solar tiers)
+for (const t of TIERS) t.minTime = 120; // (every tier now, at least 108 s each (G^0.9 at 0.9 x 120 s), down to 76 s with the growth rush (extras.js RUSH): the hole crosses a screen in 1.5 s and the field is streamed round it, so travel no longer paces the solar tiers)
 for (const t of TIERS) if (t.id >= 4) { t.dens = t.id === 7 || t.id === 9 || t.id === 10 ? 2.4 : t.id === 11 ? 1.9 : 1.6; t.goal = t.id === 8 ? 0.75 : t.id === 11 ? 0.85 : 0.88; } // (the hole may not swell faster than ln(growth) / minTime a second: a tier lasts at least a hundred seconds)

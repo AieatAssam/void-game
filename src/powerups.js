@@ -11,6 +11,9 @@ export const POWERS = {
   split: { name: 'Split', icon: '♊', T: 10, color: '#ffd166' },
   boost: { name: 'Surge', icon: '⚡', T: 5, color: '#9dff7a' },
 };
+/** Not a capsule: a long combo earns it (onCombo). Every step needs a longer chain, so it pays for planning a route, not for standing in a crowd. */
+const FEAST = { name: 'Feast', icon: '🔥', T: 4, color: '#ffb347' };
+const FEAST_AT = [15, 30, 60, 100, 150, 200], FEAST_GAP = 10;
 const LIFE = 20;
 
 export class Powerups {
@@ -27,6 +30,7 @@ export class Powerups {
     this.gapK = 1; // perks / Heat: gap between capsules
     this.items = []; // capsules on the ground
     this.active = {}; // power -> seconds left (player)
+    this.feastAt = -99; this.feastT = FEAST.T; this.feastStep = 0;
     this.twin = null;
   }
 
@@ -106,7 +110,9 @@ export class Powerups {
       this.active[k] -= dt;
       if (this.active[k] <= 0) { delete this.active[k]; if (k === 'split') this.merge(player); }
     }
-    if (this.active.magnet) { player.vac = Math.max(player.vac || 0, 2.5); player.reach = 2; } else player.reach = 1;
+    if (this.active.magnet) { player.vac = Math.max(player.vac || 0, 2.5); player.reach = 2; }
+    else if (this.active.feast) { player.vac = Math.max(player.vac || 0, 1.8); player.reach = 1.5; }
+    else player.reach = 1;
     player.ghost = this.active.ghost ? this.active.ghost : 0;
     if (this.twin) this.moveTwin(dt, player);
     return this.twin && !this.twin.merging ? [this.twin] : [];
@@ -126,6 +132,21 @@ export class Powerups {
       this.twin.shockwave();
       scene.add(this.twin.group);
     }
+  }
+
+  /** A meal at combo `n` (main.js): each milestone passed starts a Feast: a few seconds of wide suction and a fuller belly. Combo King makes it last half as long again. */
+  onCombo(n, player, state) {
+    if (this.city.settlements) return; // (town only: the region is a 2-3 minute stage already, and it cut that by a quarter)
+    if (n < this.feastN) this.feastStep = 0; // (the chain broke: the ladder starts again)
+    this.feastN = n;
+    if (!(n >= FEAST_AT[this.feastStep]) || this.t - this.feastAt < FEAST_GAP) return;
+    while (n >= FEAST_AT[this.feastStep]) this.feastStep++;
+    this.feastAt = this.t;
+    this.active.feast = this.feastT = FEAST.T * (state.mods.comboPay > 1 ? 1.5 : 1);
+    state.belly = Math.min(1, state.belly + 0.2);
+    player.shockwave();
+    this.hooks.star?.();
+    this.hooks.flash?.(`${FEAST.icon} ×${n} Feast!`);
   }
 
   /** The twin mirrors your steering at 2.5 x r to the side; it is always 70% of your size and feeds your area. */
@@ -149,7 +170,7 @@ export class Powerups {
   merge() { if (this.twin) this.twin.merging = 0.4; }
 
   /** HUD chips: [{ kind, left, T }] */
-  chips() { return Object.entries(this.active).map(([kind, left]) => ({ kind, left, T: POWERS[kind].T, ...POWERS[kind] })); }
+  chips() { return Object.entries(this.active).map(([kind, left]) => (kind === 'feast' ? { kind, left, ...FEAST, T: this.feastT } : { kind, left, ...POWERS[kind] })); }
 }
 
 /** Rivals get a simple version: magnet/boost make them faster eaters for a while, ghost/split are shrugged off. */
