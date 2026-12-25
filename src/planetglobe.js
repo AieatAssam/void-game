@@ -241,6 +241,40 @@ function detailVolume() {
   return tex;
 }
 
+/**
+ * Gradient noise baked once: 16 cells a side, 4 samples a cell, repeating. mx_noise_float costs eight integer hashes and
+ * gradients per call and the planet asked for 7 to 15 a pixel; this answers the same soft question in one filtered read.
+ * Same gradients and range as mx_noise_float. Not for hairlines (rivers, torn edges): those keep the exact noise.
+ */
+function noiseVolume() {
+  const C = 16, K = 4, n = C * K, data = new Uint16Array(n ** 3), perm = new Uint8Array(512);
+  for (let i = 0; i < 256; i++) perm[i] = i;
+  let seed = 977;
+  for (let i = 255; i > 0; i--) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const j = Math.floor((seed / 4294967296) * (i + 1)), t = perm[i];
+    perm[i] = perm[j]; perm[j] = t;
+  }
+  perm.copyWithin(256, 0, 256);
+  const grad = (h, x, y, z) => { const a = h < 8 ? x : y, b = h < 4 ? y : h === 12 || h === 14 ? x : z; return (h & 1 ? -a : a) + (h & 2 ? -b : b); };
+  const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10), lerp = (a, b, t) => a + (b - a) * t;
+  for (let k = 0, o = 0; k < n; k++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++, o++) {
+    const X = (i / K) | 0, Y = (j / K) | 0, Z = (k / K) | 0, x = i / K - X, y = j / K - Y, z = k / K - Z;
+    const at = (dx, dy, dz) => grad(perm[perm[perm[(X + dx) % C] + ((Y + dy) % C)] + ((Z + dz) % C)] & 15, x - dx, y - dy, z - dz);
+    const u = fade(x), v = fade(y), w = fade(z);
+    data[o] = THREE.DataUtils.toHalfFloat(0.982 * lerp(
+      lerp(lerp(at(0, 0, 0), at(1, 0, 0), u), lerp(at(0, 1, 0), at(1, 1, 0), u), v),
+      lerp(lerp(at(0, 0, 1), at(1, 0, 1), u), lerp(at(0, 1, 1), at(1, 1, 1), u), v), w));
+  }
+  const tex = new THREE.Data3DTexture(data, n, n, n);
+  tex.format = THREE.RedFormat;
+  tex.type = THREE.HalfFloatType;
+  tex.wrapS = tex.wrapT = tex.wrapR = THREE.RepeatWrapping;
+  tex.minFilter = tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 const MID_HI = [60e3, 22e3, 8e3, 2.8e3], MID_LO = [22e3, 8e3]; // wavelengths (m) of the mid-scale terrain octaves (high / low tier: the low tier keeps the two that read)
 const luma = (c) => dot(c, vec3(0.3, 0.55, 0.15));
 
@@ -272,6 +306,11 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
   const volume = u.detailVolume ??= detailVolume();
   const detail = (p) => texture3D(volume, p.mul(1 / 32)).level(0).r.sub(0.5).mul(1.65);
   const grain = (p) => detail(p).add(detail(p.yzx.mul(2.13).add(7.7)).mul(0.5)).add(detail(p.zxy.mul(4.43).add(13.2)).mul(0.25));
+  const noiseTex = u.noiseVolume ??= noiseVolume();
+  // (turned off the lattice axes, so the repeat never lines up with the cube faces or the poles)
+  const soft = (p) => OFF.has('softnoise') ? mx_noise_float(p)
+    : texture3D(noiseTex, vec3(dot(p, vec3(0.36, 0.48, -0.8)), dot(p, vec3(-0.8, 0.6, 0)), dot(p, vec3(0.48, 0.64, 0.6))).add(0.125).div(16)).level(0).r;
+  const softFractal = (p, octaves, lacunarity) => { let sum = soft(p); for (let i = 1; i < octaves; i++) sum = sum.add(soft(p.mul(lacunarity ** i).add(vec3(i * 5.3, i * 2.9, i * 7.1))).mul(0.5 ** i)); return sum; };
   const low = quality === 'low', cheap = quality !== 'high'; // (medium and low: fewer taps. The high tier is the discrete-GPU look)
   const aSh = shard ? attribute('aSh', 'float') : null, shIdx = shard ? int(aSh.add(0.5)) : null; // (the finale's shards: one id per triangle)
   const shQ = shard ? shard.Q.element(shIdx) : null;
@@ -338,7 +377,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
           if (!cheap) cB.assign(texture(gt.canopy, rot2(wp, 1.1).div(CANOPY_TILE * 2.7).add(vec2(0.31, 0.57))));
         }
         if (!OFF.has('relief')) {
-          const rw = mx_noise_vec3(vec3(wp.div(7300), 2.1)).xy.mul(900), wq = wp.add(rw); // (a slow warp so the tile never reads as a pattern)
+          const rq = vec3(wp.div(7300), 2.1), rw = vec2(soft(rq), soft(rq.yzx.add(4.7))).mul(900), wq = wp.add(rw); // (a slow warp so the tile never reads as a pattern)
           rA.assign(texture(gt.relief, wq.div(RELIEF_TILE)));
           rB.assign(texture(gt.relief, rot2(wq, 0.9).div(RELIEF_TILE * 0.29).add(vec2(0.13, 0.41))));
         }
@@ -358,7 +397,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
       });
     }
     let e, nrm, slope;
-    const dn = patch ? null : mx_fractal_noise_float(dir.mul(80), 2, 2.3, 0.5, 1).mul(u.uDetail).toVar(); // fractal coasts and relief detail
+    const dn = patch ? null : softFractal(dir.mul(80), 2, 2.3).mul(u.uDetail).toVar(); // fractal coasts and relief detail
     let aS = vec2(1, 1);
     if (patch) { // the real heights, interpolated; the slope vector from the CPU; terrain occlusion and sun shadow per vertex
       e = aH.toVar();
@@ -394,7 +433,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
     const skyDay = sstep(-0.35, 0.45, nlGeo).toVar();
     const amb = vec3(0.17, 0.2, 0.26).mul(skyDay).add(vec3(0.011, 0.018, 0.038)).toVar(); // (night side: starlit, so the ground stays readable)
     const landMask = sstep(-0.5, 1.5, e).toVar();
-    const nm = mx_fractal_noise_float(dir.mul(34).add(vec3(3.1, 1.7, 5.2)), 3, 2, 0.5, 1).toVar();
+    const nm = softFractal(dir.mul(34).add(vec3(3.1, 1.7, 5.2)), 3, 2).toVar();
     const near = sstep(2.2, 0.35, dist).toVar(); // fine detail only when close
     // ---- wound (bite map + the patch's fine trail): eaten land sinks; strata walls over a glowing mantle
     // one bilinear tap everywhere; the 4-tap cubic only on the partial texels, which is the contour that would otherwise stair-step
@@ -425,7 +464,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
       }
     });
     const oceanCol = vec3(0).toVar(), landCol = vec3(0).toVar(), dbgV = vec3(0).toVar();
-    const cnU = mx_fractal_noise_float(dir.mul(210), cheap ? 1 : 2, 2.1, 0.5, 1).mul(0.5).add(0.5).toVar(), cityD = nRaw.r.mul(cnU).mul(1.2).toVar(); // (a city is where the population density meets a ~30 km blotch of noise: discrete towns on a dense plain)
+    const cnU = softFractal(dir.mul(210), cheap ? 1 : 2, 2.1).mul(0.5).add(0.5).toVar(), cityD = nRaw.r.mul(cnU).mul(1.2).toVar(); // (a city is where the population density meets a ~30 km blotch of noise: discrete towns on a dense plain)
     const urbV = patch ? sstep(0.74, 0.9, cityD) : float(0);
     // the water's lighting: sun glint, Fresnel to the sky, a body colour and a little diffuse
     const shadeWater = (oc, on, iceO, nrmL) => {
@@ -504,7 +543,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
       if (!OFF.has('mid')) If(pxM.lessThan(28000), () => { // (past ~28 km a pixel every octave has faded: skip the noise instead of evaluating zeros)
         const MID_L = cheap ? MID_LO : MID_HI.slice(0, 3); // (the 2.8 km octave aliases and costs a noise call per sample)
         const wL = MID_L.map((Lm) => fadeTo(Lm, pxM).toVar());
-        const dw = mx_noise_vec3(dir.mul(R / 140e3)).mul(11e3 / R); // (a slow warp: the octaves bend, nothing runs in a straight lattice)
+        const dq = dir.mul(R / 140e3), dw = vec3(soft(dq), soft(dq.yzx.add(4.7)), soft(dq.zxy.add(9.2))).mul(11e3 / R); // (a slow warp: the octaves bend, nothing runs in a straight lattice)
         const dW = dir.add(dw).toVar();
         const hillA = mix(0.05, 0.24, sstep(60, 1800, e.add(nm.mul(300)))).mul(float(1).sub(sstep(0.0, 4, e.negate())));
         const hh = (d) => { let h = float(0); MID_L.forEach((Lm, i) => { h = h.add(detail(d.mul(R / Lm).add(vec3(i * 3.7, i * 1.3, i * 5.1))).mul(wL[i]).mul(Lm * 0.25)); }); return h; };
@@ -625,18 +664,22 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
         const wide = mix(14, 70, flow).mul(sstep(520, 90, e));
         const riverPx = abs(riverN).div(riverFw), hw = max(wide.mul(0.5).div(pxM), 0.55);
         const riv = float(1).sub(sstep(hw.mul(0.8), hw.mul(1.4), riverPx)).mul(clamp(wide.div(pxM.mul(1.3)), 0.3, 1)).mul(sstep(0.25, 0.42, M)).mul(float(1).sub(urE)).mul(sstep(0.1, 0.25, Te)).mul(sstep(8, 30, e));
-        const lk = mx_noise_float(dir.mul(27).add(vec3(7.1, 3.3, 1.9))).add(nz.a.sub(0.5).mul(0.25));
+        const lk = soft(dir.mul(27).add(vec3(7.1, 3.3, 1.9))).add(nz.a.sub(0.5).mul(0.25));
         const lake = sstep(0.5, 0.56, lk).mul(sstep(320, 60, e)).mul(sstep(14, 40, e)).mul(sstep(0.3, 0.45, M)).mul(float(1).sub(urE)).mul(u.uGroundK);
         wet.assign(max(riv, lake).mul(u.uGroundK)); // (rivers are fixed-pixel lines: black scratches from 40 km up, where a river is a few px)
         wetD.assign(sstep(0.5, 0.75, lk).mul(lake.greaterThan(0.01).select(1, 0)));
       }
       if (!OFF.has('mid') && !OFF.has('rv')) { // (the drainage: two noise ridges, a main river and its tributaries, ~1.3 px wide, from a few hundred km a pixel up to ~2 km a pixel; the baked rivers (K) take over close in)
         If(pxM.lessThan(2600).and(e.greaterThan(6)).and(e.lessThan(900)), () => {
-          const rwm = mx_noise_vec3(dir.mul(R / 320e3)).mul(26e3 / R), rdW = dir.add(rwm);
-          const rn1 = mx_noise_float(rdW.mul(R / 210e3).add(vec3(1.7, 8.1, 3.3))), rn2 = mx_noise_float(rdW.mul(R / 70e3).add(vec3(5.2, 2.2, 9.4)));
+          const rq = dir.mul(R / 320e3), rwm = vec3(soft(rq), soft(rq.yzx.add(4.7)), soft(rq.zxy.add(9.2))).mul(26e3 / R), rdW = dir.add(rwm).toVar();
+          const rn1 = mx_noise_float(rdW.mul(R / 210e3).add(vec3(1.7, 8.1, 3.3))).toVar();
           const rf1 = pxM.mul(1.3 / 210e3).max(1e-6), rf2 = pxM.mul(1.3 / 70e3).max(1e-6); // (the noise's gradient is ~1.3 per cell: a pixel's worth of it, without derivatives)
           const lineF = (n, f, w) => float(1).sub(sstep(w * 0.55, w * 1.5, abs(n).div(f))).mul(sstep(0.07, 0.025, abs(n))); // (the absolute cut: where the noise is flat the pixel-width rule would blow a line into a blob)
-          const mainR = lineF(rn1, rf1, 1.15), trib = cheap ? float(0) : lineF(rn2, rf2, 1.0).mul(sstep(0.3, 0.08, abs(rn1))).mul(0.8);
+          const mainR = lineF(rn1, rf1, 1.15), trib = float(0).toVar();
+          if (!cheap) If(abs(rn1).lessThan(0.3), () => { // (tributaries only show near the main river: no noise elsewhere)
+            const rn2 = mx_noise_float(rdW.mul(R / 70e3).add(vec3(5.2, 2.2, 9.4)));
+            trib.assign(lineF(rn2, rf2, 1.0).mul(sstep(0.3, 0.08, abs(rn1))).mul(0.8));
+          });
           midRv.assign(max(mainR, trib).mul(sstep(0.22, 0.4, M)).mul(sstep(0.1, 0.22, Te)).mul(float(1).sub(urE)).mul(float(1).sub(sstep(900, 2600, pxM))));
         });
       }
@@ -658,7 +701,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
       // the wound's albedo: a char line, a few strata on the cliff, dark basalt over the mantle; a molten band hugs the rim (that is the glowing lip: emissive, it blooms), sparse embers cool in the floor
       const wl = wound, glow = vec3(0).toVar();
       If(wl.greaterThan(0.002), () => {
-        const stN = mx_noise_float(vec3(st.xy.mul(u.uGcellA.mul(0.7)), 3.1)).mul(0.5).add(0.5);
+        const stN = soft(vec3(st.xy.mul(u.uGcellA.mul(0.7)), 3.1)).mul(0.5).add(0.5);
         const bands = sin(wl.mul(15).add(stN.mul(4))).mul(0.5).add(0.5);
         let strata = mix(srgb(0.15, 0.095, 0.07), srgb(0.36, 0.25, 0.16), bands.mul(0.75));
         strata = mix(strata, srgb(0.24, 0.15, 0.1), sstep(0.5, 0.2, stN));
@@ -666,7 +709,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
         land.assign(mix(land, strata.mul(float(1).sub(wl.mul(0.55))), sstep(0.03, 0.1, wl)));
         land.assign(mix(land, srgb(0.045, 0.03, 0.065), sstep(0.3, 0.75, wl))); // basalt floor
         const crk = pow(float(1).sub(abs(mx_noise_float(vec3(sr.mul(u.uGcellA.mul(4)), u.uTime.mul(0.05))))), 28);
-        const fl = mx_noise_float(vec3(st.xy.mul(u.uGcellA.mul(9)), u.uTime.mul(0.9))).mul(0.5).add(0.5);
+        const fl = soft(vec3(st.xy.mul(u.uGcellA.mul(9)), u.uTime.mul(0.9))).mul(0.5).add(0.5);
         const rim = exp(pow(wl.sub(0.045).div(0.04), 2).negate()), floorK = sstep(0.7, 0.96, wl);
         glow.assign(vec3(1.0, 0.3, 0.05).mul(rim.mul(float(0.7).add(fl.mul(0.55))).mul(1.7)).add(vec3(1.0, 0.8, 0.4).mul(pow(rim, 5)).mul(0.6)) // (the molten band)
           .add(vec3(1.0, 0.3, 0.06).mul(floorK.mul(crk).mul(sstep(0.5, 0.85, stN)).mul(1.1)).add(vec3(0.42, 0.2, 0.95).mul(floorK).mul(0.05)))); // (embers in the floor)
@@ -697,13 +740,13 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
     //      the footprint dies with the land (no `wound` = no city), and its lights flare and strobe along the sinking front: the wink-out wave
     const foot = float(0).toVar(), cityGlow = float(0).toVar();
     if (!OFF.has('city')) If(nRaw.r.greaterThan(0.4).and(landMask.greaterThan(0.4)), () => {
-      const cn2 = mx_noise_float(dir.mul(2600)).mul(0.5).add(0.5);
+      const cn2 = soft(dir.mul(2600)).mul(0.5).add(0.5);
       const core = sstep(0.74, 0.9, cityD), rem = float(1).sub(wound.mul(4).min(1));
       foot.assign(core.mul(rem));
       const roadK = fadeTo(2600, pxM), g1 = abs(fract(wp.x.div(1900)).sub(0.5)), g2 = abs(fract(wp.y.div(1900)).sub(0.5)), web = float(1).sub(sstep(0.012, 0.03, min(g1, g2))).mul(roadK);
       const fabric = mix(vec3(0.36, 0.22, 0.13), vec3(0.62, 0.4, 0.23), cn2.mul(0.7).add(core.mul(0.3))).mul(float(1).sub(web.mul(0.34)));
       col.assign(mix(col, fabric, foot.mul(0.82).mul(float(1).sub(near.mul(u.uGroundK).mul(0.8)))));
-      const speck = cheap ? float(0) : sstep(0.72, 0.9, mx_noise_float(dir.mul(9000)).mul(0.5).add(0.5)).mul(sstep(0.3, 0.7, cn2)), edge = wound.mul(float(1).sub(wound)).mul(4).min(1).mul(core);
+      const speck = cheap ? float(0) : sstep(0.72, 0.9, soft(dir.mul(9000)).mul(0.5).add(0.5)).mul(sstep(0.3, 0.7, cn2)), edge = wound.mul(float(1).sub(wound)).mul(4).min(1).mul(core);
       cityGlow.assign(foot.mul(speck.mul(0.5).add(web.mul(0.5)).add(0.12)));
       col.addAssign(vec3(1.0, 0.78, 0.45).mul(cityGlow.mul(0.9).add(sstep(0.46, 0.6, cityD).mul(float(1).sub(core)).mul(rem).mul(0.1)))); // (windows catching the sun: sparkles that bloom, and a faint warm halo round the edge of a city)
       col.addAssign(vec3(1.0, 0.45, 0.12).mul(edge).mul(sin(u.uTime.mul(34).add(cn2.mul(60))).mul(0.5).add(0.9)).mul(1.2)); // (the lights flare and strobe as the land under them sinks)
@@ -711,7 +754,7 @@ export function planetMaterial({ surf, night, bite, trail = null, gt = null, N =
     const dark = sstep(-0.02, -0.2, nlGeo).mul(float(1).sub(cloud.mul(0.8))).mul(float(1).sub(wound.mul(4).min(1))).toVar();
     If(dark.greaterThan(0.002), () => { // night lights: clustered, speckled, off in cloud and in eaten land
       const nlight = nRaw.r.toVar();
-      const cl1 = mx_noise_float(dir.mul(640)).mul(0.5).add(0.5), cl2 = mx_noise_float(dir.mul(2100)).mul(0.5).add(0.5);
+      const cl1 = soft(dir.mul(640)).mul(0.5).add(0.5), cl2 = soft(dir.mul(2100)).mul(0.5).add(0.5);
       const lights = nlight.mul(sstep(0.35, 0.9, cl1.mul(0.6).add(nlight.mul(0.7))).mul(mix(float(0.45), sstep(0.56, 0.78, cl2), fadeTo(3000, pxM))).mul(2.2).add(nlight.mul(nlight).mul(sstep(0.5, 0.75, cl1)).mul(0.5))).mul(landMask);
       col.addAssign(vec3(1.0, 0.62, 0.24).mul(cityGlow.mul(2.6).add(foot.mul(0.5))).mul(dark).mul(float(1).sub(near.mul(u.uGroundK))));
       col.addAssign(vec3(1.0, 0.56, 0.2).mul(lights).mul(dark).mul(1.7).mul(float(1).sub(near.mul(u.uGroundK))));  // (close up the food's own windows take over: the bake's blobs would be 5 km soft clouds)

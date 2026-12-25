@@ -55,9 +55,15 @@ in the generated WGSL on the high tier:
 | Grass | blades | 1 read | `turfMap` in `pbr.js`, near the camera only. 15% fewer triangles in a suburb view on medium (356k to 302k). |
 
 Draw calls stay level in town (114 to 116) and rise in the region (77 to 87 in open meadow, 116 to 129 at the capital)
-because the land is split. The planet and space shaders are unchanged.
+because the land is split. The space shaders are unchanged.
 
-Frame times were taken at 3840 x 2160 as interleaved before/after batches on a Mac that was busy with other work: 31.2 to 29.6 ms
+**Planet.** Each pixel ran 7 to 15 rounds of hashed Perlin noise. The soft ones (tints, coast wiggle, climate edges, clouds of city
+lights, warps) now read a small gradient-noise volume baked once (`noiseVolume` in `planetglobe.js`, `?off=softnoise` for the old
+path). Rivers and torn edges keep exact noise. Back to back at 3840 x 2160: 47.8 to 31.4 ms close in and 41.3 to 28.4 ms at 450 km on high,
+38.8 to 25.8 ms on medium. Two identical builds differed by 1 to 5 ms in the same test, so this gain is real. Space takes under 9 ms
+at tiers 1, 5 and 9, about half of it post, so it was left alone.
+
+Town and country frame times were taken at 3840 x 2160 as interleaved before/after batches on a Mac that was busy with other work: 31.2 to 29.6 ms
 in a suburb, 31.5 to 29.3 ms in open country. The noise was about 3 ms, so read those as "a little faster", not as a measurement.
 What is left is spread out: no single feature stood out above the noise.
 
